@@ -28,28 +28,36 @@ inputs:
   cargo_hit:
     required: true
     type: string
+  rust_tests_key:
+    required: true
+    type: string
+  rust_tests_hit:
+    required: true
+    type: string
 
 
 runs:
   using: "composite"
   steps:
-    # Boost's history alone is 1.5 GB, and nothing reads it after checkout.
-    - name: Drop git history of dependencies
-      if: inputs.sources_hit != 'true'
-      shell: bash
-      run: find "$HOME/.cache/cpm" -name .git -prune -exec rm -rf {} +
-
     - name: Save dependency sources
       if: inputs.sources_hit != 'true'
       uses: actions/cache/save@v4
       with:
-        path: ~/.cache/cpm
+        path: |
+          ~/.cache/cpm
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git
         key: ${{ inputs.sources_key }}
 
+    # Archives are named after everything that affects the package. Their contents
+    # differ between otherwise identical builds, so only the names are hashed.
     - name: Identify vcpkg packages
       id: vcpkg
       shell: bash
-      run: echo "key=${{ runner.os }}-vcpkg-archives-${{ inputs.compiler }}-${{ hashFiles('vcpkg_cache/**') }}" >> "$GITHUB_OUTPUT"
+      run: |
+        packages="$(find vcpkg_cache -name '*.zip' | LC_ALL=C sort | sha256sum | cut -d ' ' -f 1)"
+        echo "key=${{ runner.os }}-vcpkg-archives-${{ inputs.compiler }}-$packages" >> "$GITHUB_OUTPUT"
 
     - name: Save vcpkg packages
       if: steps.vcpkg.outputs.key != inputs.vcpkg_restored_key
@@ -65,13 +73,16 @@ runs:
         path: ~/.cache/ccache
         key: ${{ inputs.ccache_key }}
 
-    - name: Save Cargo dependencies
+    - name: Save Cargo build output
       if: inputs.cargo_hit != 'true'
       uses: actions/cache/save@v4
       with:
-        path: |
-          ~/.cargo/registry
-          ~/.cargo/git
-          out/build/rust
-          out/build/${{ inputs.preset }}/cargo
+        path: out/build/${{ inputs.preset }}/cargo
         key: ${{ inputs.cargo_key }}
+
+    - name: Save Rust test build output
+      if: runner.os == 'Windows' && inputs.rust_tests_hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: out/build/rust
+        key: ${{ inputs.rust_tests_key }}

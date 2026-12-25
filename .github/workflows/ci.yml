@@ -246,6 +246,16 @@ jobs:
         if: runner.os != 'Windows'
         run: cmake --preset=${{ steps.preset.outputs.preset }} -D${{ env.PROJECT_NAME }}_ENABLE_IPO=${{matrix.enable_ipo }} -D${{ env.PROJECT_NAME }}_PACKAGING_MAINTAINER_MODE:BOOL=${{matrix.packaging_maintainer_mode}} -D${{ env.PROJECT_NAME }}_ENABLE_COVERAGE:BOOL=${{ matrix.build_type == 'Debug' }} -DGIT_SHA:STRING=${{ github.sha }}
 
+      # Boost's history alone is 1.5 GB, and nothing reads it after checkout.
+      # Cargo compares timestamps, which would otherwise differ between the job that
+      # stored the sources and the one that stored the build output.
+      - name: Normalize dependency sources
+        if: ${{ runner.os != 'macOS' && steps.cache.outputs.sources_hit != 'true' }}
+        run: |
+          find "$HOME/.cache/cpm" -name .git -prune -exec rm -rf {} +
+          find "$HOME/.cache/cpm" -exec touch -h -d 2000-01-01 {} +
+        shell: bash
+
       - name: Verify protoc installation
         run: |
           PROTOC_PATH="${{ runner.os == 'Windows' && format('{0}\vcpkg_installed\x64-windows-static-md\tools\protobuf\protoc.exe', github.workspace) || format('{0}/out/build/{1}/vcpkg_installed/{2}/tools/protobuf/protoc', github.workspace, steps.preset.outputs.preset, runner.os == 'macOS' && 'arm64-osx' || 'x64-linux') }}"
@@ -305,6 +315,8 @@ jobs:
           ccache_key: ${{ steps.cache.outputs.ccache_key }}
           cargo_key: ${{ steps.cache.outputs.cargo_key }}
           cargo_hit: ${{ steps.cache.outputs.cargo_hit }}
+          rust_tests_key: ${{ steps.cache.outputs.rust_tests_key }}
+          rust_tests_hit: ${{ steps.cache.outputs.rust_tests_hit }}
 
       - name: CPack
         if: matrix.package_generator != ''

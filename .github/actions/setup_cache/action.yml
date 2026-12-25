@@ -22,6 +22,10 @@ outputs:
     value: ${{ steps.cargo.outputs.cache-primary-key }}
   cargo_hit:
     value: ${{ steps.cargo.outputs.cache-hit }}
+  rust_tests_key:
+    value: ${{ steps.rust_tests.outputs.cache-primary-key }}
+  rust_tests_hit:
+    value: ${{ steps.rust_tests.outputs.cache-hit }}
 
 
 # TODO: enable caching for macOS after this is working again
@@ -59,12 +63,16 @@ runs:
       if: runner.os != 'macOS'
       uses: actions/cache/restore@v4
       with:
-        path: ~/.cache/cpm
-        key: ${{ runner.os }}-sources-${{ hashFiles('Dependencies.cmake', 'cmake/CPM.cmake') }}
+        path: |
+          ~/.cache/cpm
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git
+        key: ${{ runner.os }}-sources-${{ hashFiles('Dependencies.cmake', 'cmake/CPM.cmake', 'rust/Cargo.lock') }}
         restore-keys: |
           ${{ runner.os }}-sources-
 
-    # The key ends in a hash of the archives, which is only known when saving,
+    # The key ends in a hash of the archive names, which is only known when saving,
     # so this always restores the newest entry through restore-keys.
     - name: Restore vcpkg packages
       id: vcpkg
@@ -87,16 +95,24 @@ runs:
         restore-keys: |
           ${{ runner.os }}-ccache-${{ inputs.preset }}-
 
-    - name: Restore Cargo dependencies
+    - name: Restore Cargo build output
       id: cargo
       if: runner.os != 'macOS'
       uses: actions/cache/restore@v4
       with:
-        path: |
-          ~/.cargo/registry
-          ~/.cargo/git
-          out/build/rust
-          out/build/${{ inputs.preset }}/cargo
+        path: out/build/${{ inputs.preset }}/cargo
         key: ${{ runner.os }}-cargo-${{ inputs.preset }}-${{ hashFiles('rust/Cargo.lock', 'Dependencies.cmake') }}
         restore-keys: |
           ${{ runner.os }}-cargo-${{ inputs.preset }}-
+
+    # Shared by all presets. Linux rebuilds this in about a minute, so it is not
+    # worth the space there; Windows needs more than 15.
+    - name: Restore Rust test build output
+      id: rust_tests
+      if: runner.os == 'Windows'
+      uses: actions/cache/restore@v4
+      with:
+        path: out/build/rust
+        key: ${{ runner.os }}-rust-tests-${{ hashFiles('rust/Cargo.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-rust-tests-
