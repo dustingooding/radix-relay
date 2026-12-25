@@ -135,13 +135,44 @@ jobs:
           echo "Disk space after cleanup:"
           df -h
 
+      - name: Determine CMake preset
+        id: preset
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            if [ "${{ matrix.packaging_maintainer_mode }}" = "On" ]; then
+              if [ "${{ matrix.build_type }}" = "Debug" ]; then
+                echo "preset=windows-msvc-debug-developer-mode" >> $GITHUB_OUTPUT
+              else
+                echo "preset=windows-msvc-release-developer-mode" >> $GITHUB_OUTPUT
+              fi
+            else
+              if [ "${{ matrix.build_type }}" = "Debug" ]; then
+                echo "preset=windows-msvc-debug-user-mode" >> $GITHUB_OUTPUT
+              else
+                echo "preset=windows-msvc-release-user-mode" >> $GITHUB_OUTPUT
+              fi
+            fi
+          elif [ "${{ matrix.compiler }}" = "gcc-14" ]; then
+            if [ "${{ matrix.build_type }}" = "Debug" ]; then
+              echo "preset=unixlike-gcc-debug" >> $GITHUB_OUTPUT
+            else
+              echo "preset=unixlike-gcc-release" >> $GITHUB_OUTPUT
+            fi
+          else
+            if [ "${{ matrix.build_type }}" = "Debug" ]; then
+              echo "preset=unixlike-clang-debug" >> $GITHUB_OUTPUT
+            else
+              echo "preset=unixlike-clang-release" >> $GITHUB_OUTPUT
+            fi
+          fi
+        shell: bash
+
       - name: Setup Cache
+        id: cache
         uses: ./.github/actions/setup_cache
         with:
           compiler: ${{ matrix.compiler }}
-          build_type: ${{ matrix.build_type }}
-          packaging_maintainer_mode: ${{ matrix.packaging_maintainer_mode }}
-          generator: ${{ matrix.generator }}
+          preset: ${{ steps.preset.outputs.preset }}
 
       - name: Project Name
         uses: cardinalby/export-env-action@v2
@@ -205,38 +236,6 @@ jobs:
         env:
           VCPKG_BINARY_SOURCES: clear;files,${{ github.workspace }}\vcpkg_cache,readwrite
 
-      - name: Determine CMake preset
-        id: preset
-        run: |
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            if [ "${{ matrix.packaging_maintainer_mode }}" = "On" ]; then
-              if [ "${{ matrix.build_type }}" = "Debug" ]; then
-                echo "preset=windows-msvc-debug-developer-mode" >> $GITHUB_OUTPUT
-              else
-                echo "preset=windows-msvc-release-developer-mode" >> $GITHUB_OUTPUT
-              fi
-            else
-              if [ "${{ matrix.build_type }}" = "Debug" ]; then
-                echo "preset=windows-msvc-debug-user-mode" >> $GITHUB_OUTPUT
-              else
-                echo "preset=windows-msvc-release-user-mode" >> $GITHUB_OUTPUT
-              fi
-            fi
-          elif [ "${{ matrix.compiler }}" = "gcc-14" ]; then
-            if [ "${{ matrix.build_type }}" = "Debug" ]; then
-              echo "preset=unixlike-gcc-debug" >> $GITHUB_OUTPUT
-            else
-              echo "preset=unixlike-gcc-release" >> $GITHUB_OUTPUT
-            fi
-          else
-            if [ "${{ matrix.build_type }}" = "Debug" ]; then
-              echo "preset=unixlike-clang-debug" >> $GITHUB_OUTPUT
-            else
-              echo "preset=unixlike-clang-release" >> $GITHUB_OUTPUT
-            fi
-          fi
-        shell: bash
-
       - name: Configure CMake (Windows)
         if: runner.os == 'Windows'
         run: cmake --preset=${{ steps.preset.outputs.preset }} -D${{ env.PROJECT_NAME }}_ENABLE_IPO=${{matrix.enable_ipo }} -D${{ env.PROJECT_NAME }}_PACKAGING_MAINTAINER_MODE:BOOL=${{matrix.packaging_maintainer_mode}} -D${{ env.PROJECT_NAME }}_ENABLE_COVERAGE:BOOL=${{ matrix.build_type == 'Debug' }} -DGIT_SHA:STRING=${{ github.sha }}
@@ -259,6 +258,10 @@ jobs:
           cmake --build --preset=${{ steps.preset.outputs.preset }}
         env:
           PROTOC: ${{ runner.os == 'Windows' && format('{0}\vcpkg_installed\x64-windows-static-md\tools\protobuf\protoc.exe', github.workspace) || format('{0}/out/build/{1}/vcpkg_installed/{2}/tools/protobuf/protoc', github.workspace, steps.preset.outputs.preset, runner.os == 'macOS' && 'arm64-osx' || 'x64-linux') }}
+
+      - name: Show ccache statistics
+        if: runner.os == 'Linux'
+        run: ccache --show-stats
 
       - name: Rust Quality Checks
         if: matrix.packaging_maintainer_mode == 'ON'
@@ -285,6 +288,23 @@ jobs:
             Write-Warning "coverage.xml not found in expected locations"
             Get-ChildItem -Recurse -Filter coverage.xml -ErrorAction SilentlyContinue
           }
+
+      # Pull requests only restore. Their entries are invisible to other branches
+      # and would push main's out of the repository's cache quota.
+      - name: Save Cache
+        if: ${{ github.ref == 'refs/heads/main' && runner.os != 'macOS' }}
+        uses: ./.github/actions/save_cache
+        with:
+          compiler: ${{ matrix.compiler }}
+          preset: ${{ steps.preset.outputs.preset }}
+          # maintainer mode builds do not use ccache
+          uses_ccache: ${{ runner.os == 'Linux' && matrix.packaging_maintainer_mode == 'OFF' }}
+          sources_key: ${{ steps.cache.outputs.sources_key }}
+          sources_hit: ${{ steps.cache.outputs.sources_hit }}
+          vcpkg_restored_key: ${{ steps.cache.outputs.vcpkg_restored_key }}
+          ccache_key: ${{ steps.cache.outputs.ccache_key }}
+          cargo_key: ${{ steps.cache.outputs.cargo_key }}
+          cargo_hit: ${{ steps.cache.outputs.cargo_hit }}
 
       - name: CPack
         if: matrix.package_generator != ''

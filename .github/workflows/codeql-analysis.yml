@@ -68,13 +68,29 @@ jobs:
       run: |
         echo "VCPKG_ROOT=$HOME/vcpkg" >> $GITHUB_ENV
 
+    - name: Determine CMake preset
+      id: preset
+      run: |
+        if [ "${{ matrix.compiler }}" = "gcc-14" ]; then
+          if [ "${{ matrix.build_type }}" = "Debug" ]; then
+            echo "preset=unixlike-gcc-debug" >> $GITHUB_OUTPUT
+          else
+            echo "preset=unixlike-gcc-release" >> $GITHUB_OUTPUT
+          fi
+        else
+          if [ "${{ matrix.build_type }}" = "Debug" ]; then
+            echo "preset=unixlike-clang-debug" >> $GITHUB_OUTPUT
+          else
+            echo "preset=unixlike-clang-release" >> $GITHUB_OUTPUT
+          fi
+        fi
+      shell: bash
+
     - name: Setup Cache
       uses: ./.github/actions/setup_cache
       with:
         compiler: ${{ matrix.compiler }}
-        build_type: ${{ matrix.build_type }}
-        packaging_maintainer_mode: ${{ matrix.packaging_maintainer_mode }}
-        generator: ${{ matrix.generator }}
+        preset: ${{ steps.preset.outputs.preset }}
 
     - name: Project Name
       uses: cardinalby/export-env-action@v2
@@ -111,24 +127,6 @@ jobs:
       run: |
         rustc --version
         cargo --version
-
-    - name: Determine CMake preset
-      id: preset
-      run: |
-        if [ "${{ matrix.compiler }}" = "gcc-14" ]; then
-          if [ "${{ matrix.build_type }}" = "Debug" ]; then
-            echo "preset=unixlike-gcc-debug" >> $GITHUB_OUTPUT
-          else
-            echo "preset=unixlike-gcc-release" >> $GITHUB_OUTPUT
-          fi
-        else
-          if [ "${{ matrix.build_type }}" = "Debug" ]; then
-            echo "preset=unixlike-clang-debug" >> $GITHUB_OUTPUT
-          else
-            echo "preset=unixlike-clang-release" >> $GITHUB_OUTPUT
-          fi
-        fi
-      shell: bash
 
       # make sure coverage is only enabled for Debug builds, since it sets -O0 to make sure coverage
       # has meaningful results
