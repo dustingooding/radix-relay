@@ -46,7 +46,7 @@ auto connection_monitor::handle(const events::transport::send_failed &event) -> 
   }
 }
 
-auto connection_monitor::handle(const events::connection_monitor::query_status & /*event*/) -> void
+auto connection_monitor::handle([[maybe_unused]] const events::connection_monitor::query_status &event) -> void
 {
   auto status = get_status();
 
