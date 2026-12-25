@@ -24,7 +24,7 @@ jobs:
       matrix:
         os:
           - ubuntu-latest
-          - macos-latest
+          - macos-15
           - windows-2022
         compiler:
           - llvm-19.1.1
@@ -45,7 +45,7 @@ jobs:
             compiler: gcc-14
           - os: windows-2022
             compiler: llvm-19.1.1
-          - os: macos-latest
+          - os: macos-15
             compiler: gcc-14
 
         include:
@@ -59,7 +59,7 @@ jobs:
             enable_ipo: Off
             gcov_executable: "llvm-cov gcov"
 
-          - os: macos-latest
+          - os: macos-15
             enable_ipo: Off
 
           # Set up preferred package generators, for given build configurations
