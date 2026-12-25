@@ -1,0 +1,19 @@
+{
+  "worktree": {
+    "setup": "scripts/worktree-setup.sh"
+  },
+  "scripts": {
+    "build": {
+      "command": "direnv exec . cmake --build --preset=unixlike-clang-debug"
+    },
+    "test": {
+      "command": "direnv exec . cmake --build --preset=unixlike-clang-debug && direnv exec . ctest --preset=test-unixlike-clang-debug"
+    },
+    "lint": {
+      "command": "direnv exec . scripts/lint-changed.sh"
+    },
+    "check": {
+      "command": "direnv exec . cmake --build --preset=unixlike-clang-debug && direnv exec . ctest --preset=test-unixlike-clang-debug && direnv exec . scripts/lint-changed.sh"
+    }
+  }
+}
