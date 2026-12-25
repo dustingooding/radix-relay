@@ -104,6 +104,7 @@ jobs:
       with:
         toolchain: stable
         components: clippy, rustfmt
+        rustflags: ''  # the default denies warnings in dependencies too
         cache-workspaces: rust
 
     - name: Verify Rust installation

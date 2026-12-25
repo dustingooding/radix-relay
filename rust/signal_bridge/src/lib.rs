@@ -1018,6 +1018,7 @@ impl From<std::io::Error> for SignalBridgeError {
 }
 
 #[cxx::bridge(namespace = "radix_relay")]
+#[allow(clippy::clone_on_copy)] // triggered by code cxx generates for derive(Clone)
 mod ffi {
     /// Message direction (incoming or outgoing)
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
