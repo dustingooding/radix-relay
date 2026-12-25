@@ -271,7 +271,7 @@ jobs:
         run: |
           ctest --preset=test-${{ steps.preset.outputs.preset }} --output-on-failure
           cd out/build/${{ steps.preset.outputs.preset }}
-          gcovr -j ${{env.nproc}} --root ../../.. --print-summary --xml-pretty --xml coverage.xml . --gcov-executable '${{ matrix.gcov_executable }}' --gcov-ignore-errors=output_error
+          gcovr -j 1 --root ../../.. --print-summary --xml-pretty --xml coverage.xml . --gcov-executable '${{ matrix.gcov_executable }}'
 
       - name: Windows - Test and coverage
         if: runner.os == 'Windows'
