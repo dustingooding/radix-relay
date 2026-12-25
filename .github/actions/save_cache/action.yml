@@ -1,0 +1,77 @@
+name: 'save_cache'
+description: 'stores the caches restored by setup_cache; paths must match the ones used there'
+inputs:
+  compiler:
+    required: true
+    type: string
+  preset:
+    required: true
+    type: string
+  uses_ccache:
+    required: true
+    type: string
+  sources_key:
+    required: true
+    type: string
+  sources_hit:
+    required: true
+    type: string
+  vcpkg_restored_key:
+    required: true
+    type: string
+  ccache_key:
+    required: true
+    type: string
+  cargo_key:
+    required: true
+    type: string
+  cargo_hit:
+    required: true
+    type: string
+
+
+runs:
+  using: "composite"
+  steps:
+    # Boost's history alone is 1.5 GB, and nothing reads it after checkout.
+    - name: Drop git history of dependencies
+      if: inputs.sources_hit != 'true'
+      shell: bash
+      run: find "$HOME/.cache/cpm" -name .git -prune -exec rm -rf {} +
+
+    - name: Save dependency sources
+      if: inputs.sources_hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ~/.cache/cpm
+        key: ${{ inputs.sources_key }}
+
+    - name: Identify vcpkg packages
+      id: vcpkg
+      shell: bash
+      run: echo "key=${{ runner.os }}-vcpkg-archives-${{ inputs.compiler }}-${{ hashFiles('vcpkg_cache/**') }}" >> "$GITHUB_OUTPUT"
+
+    - name: Save vcpkg packages
+      if: steps.vcpkg.outputs.key != inputs.vcpkg_restored_key
+      uses: actions/cache/save@v4
+      with:
+        path: vcpkg_cache
+        key: ${{ steps.vcpkg.outputs.key }}
+
+    - name: Save ccache
+      if: inputs.uses_ccache == 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ~/.cache/ccache
+        key: ${{ inputs.ccache_key }}
+
+    - name: Save Cargo dependencies
+      if: inputs.cargo_hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          out/build/rust
+          out/build/${{ inputs.preset }}/cargo
+        key: ${{ inputs.cargo_key }}

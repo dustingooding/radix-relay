@@ -1,122 +1,102 @@
 
 name: 'setup_cache'
-description: 'sets up the shared cache with optimized Windows performance'
+description: 'restores the shared caches and points the build tools at them; save_cache stores them'
 inputs:
   compiler:
     required: true
     type: string
-  build_type:
-    required: true
-    type: string
-  generator:
-    required: true
-    type: string
-  packaging_maintainer_mode:
+  preset:
     required: true
     type: string
 
+outputs:
+  sources_key:
+    value: ${{ steps.sources.outputs.cache-primary-key }}
+  sources_hit:
+    value: ${{ steps.sources.outputs.cache-hit }}
+  vcpkg_restored_key:
+    value: ${{ steps.vcpkg.outputs.cache-matched-key }}
+  ccache_key:
+    value: ${{ steps.ccache.outputs.cache-primary-key }}
+  cargo_key:
+    value: ${{ steps.cargo.outputs.cache-primary-key }}
+  cargo_hit:
+    value: ${{ steps.cargo.outputs.cache-hit }}
 
+
+# TODO: enable caching for macOS after this is working again
+#  https://github.com/actions/runner-images/issues/13341
 runs:
   using: "composite"
   steps:
-    # CMake dependency cache - CPM downloads, subbuild artifacts, not our code
-    - name: Cache CMake dependencies
-      # TODO: remove next line after working again
-      #  temporarily work around https://github.com/actions/runner-images/issues/13341
-      #  by disabling caching for macOS
+    - name: Configure cache locations
       if: runner.os != 'macOS'
-      uses: actions/cache@v4
-      with:
-        path: |
-          ${{ github.workspace }}/out/build/**/_deps
-          ${{ github.workspace }}/out/build/**/_*-subbuild
-          ${{ github.workspace }}/out/build/**/_*-src
-          ${{ github.workspace }}/out/build/**/corrosion
-          ${{ github.workspace }}/out/build/**/cmake/CPM_*.cmake
-        key: ${{ runner.os }}-${{ inputs.compiler }}-cmake-deps-${{ inputs.build_type }}-${{ inputs.packaging_maintainer_mode }}-${{ hashFiles('**/CMakeLists.txt', 'cmake/**/*.cmake') }}
-        restore-keys: |
-          ${{ runner.os }}-${{ inputs.compiler }}-cmake-deps-${{ inputs.build_type }}-${{ inputs.packaging_maintainer_mode }}-
-          ${{ runner.os }}-${{ inputs.compiler }}-cmake-deps-${{ inputs.build_type }}-
-          ${{ runner.os }}-${{ inputs.compiler }}-cmake-deps-
+      shell: bash
+      env:
+        WORKSPACE: ${{ github.workspace }}
+      run: |
+        cache_root="$HOME/.cache"
+        if [ "$RUNNER_OS" = "Windows" ]; then
+          # CMake does not understand Git Bash paths such as /c/Users
+          cache_root="$(cygpath -m "$cache_root")"
+        fi
+        mkdir -p "$cache_root/cpm" "$cache_root/ccache" vcpkg_cache
+        {
+          echo "CPM_SOURCE_CACHE=$cache_root/cpm"
+          echo "VCPKG_BINARY_SOURCES=clear;files,$WORKSPACE/vcpkg_cache,readwrite"
+        } >> "$GITHUB_ENV"
+        if [ "$RUNNER_OS" = "Linux" ]; then
+          {
+            echo "CCACHE_DIR=$cache_root/ccache"
+            echo "CCACHE_MAXSIZE=400M"
+            # compilers are reinstalled on every run, so their timestamps are not reliable
+            echo "CCACHE_COMPILERCHECK=content"
+          } >> "$GITHUB_ENV"
+        fi
 
-    # Compiler-specific caches
-    - name: Cache Unix compiler artifacts
-      # TODO: remove next line after working again
-      #  temporarily work around https://github.com/actions/runner-images/issues/13341
-      #  by disabling caching for macOS
-      if: ${{ runner.os != 'Windows' && runner.os != 'macOS' }}
-      uses: actions/cache@v4
+    - name: Restore dependency sources
+      id: sources
+      if: runner.os != 'macOS'
+      uses: actions/cache/restore@v4
       with:
-        path: |
-          ~/.cache/pip
-          ~/.ccache
-        key: ${{ runner.os }}-${{ inputs.compiler }}-compiler-${{ inputs.build_type }}-${{ inputs.packaging_maintainer_mode }}-${{ hashFiles('**/CMakeLists.txt') }}
+        path: ~/.cache/cpm
+        key: ${{ runner.os }}-sources-${{ hashFiles('Dependencies.cmake', 'cmake/CPM.cmake') }}
         restore-keys: |
-          ${{ runner.os }}-${{ inputs.compiler }}-compiler-${{ inputs.build_type }}-${{ inputs.packaging_maintainer_mode }}-
-          ${{ runner.os }}-${{ inputs.compiler }}-compiler-${{ inputs.build_type }}-
-          ${{ runner.os }}-${{ inputs.compiler }}-compiler-
+          ${{ runner.os }}-sources-
 
-    # Windows MSVC dependency cache - only cache build system, not compiled code
-    - name: Cache MSVC dependencies (Windows)
-      if: runner.os == 'Windows'
-      uses: actions/cache@v4
+    # The key ends in a hash of the archives, which is only known when saving,
+    # so this always restores the newest entry through restore-keys.
+    - name: Restore vcpkg packages
+      id: vcpkg
+      if: runner.os != 'macOS'
+      uses: actions/cache/restore@v4
       with:
-        path: |
-          ${{ github.workspace }}/out/build/**/_deps
-          ${{ github.workspace }}/out/build/**/corrosion
-          ~/AppData/Local/Microsoft/MSBuild
-        key: ${{ runner.os }}-msvc-deps-${{ inputs.build_type }}-${{ inputs.packaging_maintainer_mode }}-${{ hashFiles('**/CMakeLists.txt', 'cmake/**/*.cmake') }}
+        path: vcpkg_cache
+        key: ${{ runner.os }}-vcpkg-archives-${{ inputs.compiler }}-
         restore-keys: |
-          ${{ runner.os }}-msvc-deps-${{ inputs.build_type }}-${{ inputs.packaging_maintainer_mode }}-
-          ${{ runner.os }}-msvc-deps-${{ inputs.build_type }}-
-          ${{ runner.os }}-msvc-deps-
+          ${{ runner.os }}-vcpkg-archives-${{ inputs.compiler }}-
 
-    # vcpkg cache - Windows dependency management (compiled packages only)
-    - name: Cache vcpkg (Windows)
-      if: runner.os == 'Windows'
-      uses: actions/cache@v4
+    # Entries are immutable, so each commit gets its own and starts from the newest one.
+    - name: Restore ccache
+      id: ccache
+      if: runner.os == 'Linux'
+      uses: actions/cache/restore@v4
       with:
-        path: |
-          C:/Users/runneradmin/vcpkg
-          ${{ github.workspace }}/vcpkg_installed
-          ${{ github.workspace }}\vcpkg_cache
-        key: ${{ runner.os }}-vcpkg-${{ inputs.build_type }}-${{ inputs.packaging_maintainer_mode }}-${{ hashFiles('**/vcpkg.json') }}
+        path: ~/.cache/ccache
+        key: ${{ runner.os }}-ccache-${{ inputs.preset }}-${{ github.sha }}
         restore-keys: |
-          ${{ runner.os }}-vcpkg-${{ inputs.build_type }}-${{ inputs.packaging_maintainer_mode }}-
-          ${{ runner.os }}-vcpkg-${{ inputs.build_type }}-
-          ${{ runner.os }}-vcpkg-
+          ${{ runner.os }}-ccache-${{ inputs.preset }}-
 
-    # Rust/Cargo cache (Unix) - only cache dependencies, not our compiled Rust code
-    - name: Cache Cargo dependencies (Unix)
-      # TODO: remove next line after working again
-      #  temporarily work around https://github.com/actions/runner-images/issues/13341
-      #  by disabling caching for macOS
-      if: ${{ runner.os != 'Windows' && runner.os != 'macOS' }}
-      uses: actions/cache@v4
+    - name: Restore Cargo dependencies
+      id: cargo
+      if: runner.os != 'macOS'
+      uses: actions/cache/restore@v4
       with:
         path: |
           ~/.cargo/registry
           ~/.cargo/git
-          ${{ github.workspace }}/out/build/rust
-          ${{ github.workspace }}/out/build/**/cargo
-        key: ${{ runner.os }}-cargo-${{ inputs.build_type }}-${{ inputs.packaging_maintainer_mode }}-${{ hashFiles('**/Cargo.lock') }}
+          out/build/rust
+          out/build/${{ inputs.preset }}/cargo
+        key: ${{ runner.os }}-cargo-${{ inputs.preset }}-${{ hashFiles('rust/Cargo.lock', 'Dependencies.cmake') }}
         restore-keys: |
-          ${{ runner.os }}-cargo-${{ inputs.build_type }}-${{ inputs.packaging_maintainer_mode }}-
-          ${{ runner.os }}-cargo-${{ inputs.build_type }}-
-          ${{ runner.os }}-cargo-
-
-    # Rust/Cargo cache (Windows) - Windows-specific paths
-    - name: Cache Cargo dependencies (Windows)
-      if: runner.os == 'Windows'
-      uses: actions/cache@v4
-      with:
-        path: |
-          ${{ env.USERPROFILE }}/.cargo/registry
-          ${{ env.USERPROFILE }}/.cargo/git
-          ${{ github.workspace }}/out/build/rust
-          ${{ github.workspace }}/out/build/**/cargo
-        key: ${{ runner.os }}-cargo-${{ inputs.build_type }}-${{ inputs.packaging_maintainer_mode }}-${{ hashFiles('**/Cargo.lock') }}
-        restore-keys: |
-          ${{ runner.os }}-cargo-${{ inputs.build_type }}-${{ inputs.packaging_maintainer_mode }}-
-          ${{ runner.os }}-cargo-${{ inputs.build_type }}-
-          ${{ runner.os }}-cargo-
+          ${{ runner.os }}-cargo-${{ inputs.preset }}-
