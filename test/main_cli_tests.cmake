@@ -36,3 +36,31 @@ add_test(NAME cli.send_help COMMAND radix-relay send --help)
 add_test(NAME cli.peers_help COMMAND radix-relay peers --help)
 
 add_test(NAME cli.status_help COMMAND radix-relay status --help)
+
+# Run these tests in a clean home directory so they never open the developer's real ~/.radix identity
+set(CLI_TEST_HOME "${CMAKE_CURRENT_BINARY_DIR}/cli_test_home")
+file(MAKE_DIRECTORY "${CLI_TEST_HOME}")
+
+add_test(NAME cli.reset_home COMMAND ${CMAKE_COMMAND} -E rm -rf "${CLI_TEST_HOME}/.radix")
+set_tests_properties(cli.reset_home PROPERTIES FIXTURES_SETUP cli_test_home)
+
+set_tests_properties(
+  cli.has_help
+  cli.verbose_mode
+  cli.identity_flag
+  cli.mode_internet
+  cli.mode_mesh
+  cli.mode_hybrid
+  cli.version_matches
+  cli.invalid_mode_fails
+  cli.invalid_flag_fails
+  cli.send_without_args_fails
+  cli.peers_command
+  cli.status_command
+  cli.send_command
+  cli.send_help
+  cli.peers_help
+  cli.status_help
+  PROPERTIES
+    FIXTURES_REQUIRED cli_test_home
+    ENVIRONMENT "HOME=${CLI_TEST_HOME};USERPROFILE=${CLI_TEST_HOME}")
