@@ -81,15 +81,6 @@ function(radix_relay_setup_dependencies)
     endif()
   endif()
 
-  if(NOT TARGET tools::tools)
-    cpmaddpackage(
-      NAME tools
-      GITHUB_REPOSITORY lefticus/tools
-      GIT_TAG update_build_system
-      SYSTEM YES
-    )
-  endif()
-
   if(NOT TARGET corrosion)
     if(WIN32)
       set(Rust_TOOLCHAIN "stable-x86_64-pc-windows-msvc" CACHE STRING "Rust toolchain to use")
