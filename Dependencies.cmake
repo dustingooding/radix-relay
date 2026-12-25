@@ -263,6 +263,10 @@ function(radix_relay_setup_dependencies)
         add_library(simpleble::simpleble ALIAS simpleble)
         message(STATUS "Created simpleble::simpleble alias for simpleble target")
       endif()
+      # C++/WinRT falls back to the deprecated <experimental/coroutine> when built as C++17
+      if(MSVC AND TARGET simpleble)
+        set_target_properties(simpleble PROPERTIES CXX_STANDARD 20)
+      endif()
       # Suppress specific deprecation warnings on MSVC for SimpleBLE
       if(TARGET simpleble)
         target_compile_options(simpleble PRIVATE
