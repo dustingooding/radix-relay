@@ -28,9 +28,9 @@ struct publish_bundle_result
 {
   std::string event_id;///< Nostr event ID
   std::vector<std::byte> bytes;///< Serialized event bytes
-  std::uint32_t pre_key_id;///< One-time prekey ID used
-  std::uint32_t signed_pre_key_id;///< Signed prekey ID used
-  std::uint32_t kyber_pre_key_id;///< Kyber prekey ID used
+  std::uint32_t pre_key_id{};///< One-time prekey ID used
+  std::uint32_t signed_pre_key_id{};///< Signed prekey ID used
+  std::uint32_t kyber_pre_key_id{};///< Kyber prekey ID used
 };
 
 /**

@@ -28,7 +28,7 @@ struct key_maintenance_result
 struct decryption_result
 {
   std::vector<uint8_t> plaintext;///< Decrypted message content
-  bool should_republish_bundle;///< Whether sender exhausted our prekeys
+  bool should_republish_bundle{};///< Whether sender exhausted our prekeys
 };
 
 /**
@@ -37,9 +37,9 @@ struct decryption_result
 struct bundle_info
 {
   std::string announcement_json;///< JSON-formatted bundle announcement
-  std::uint32_t pre_key_id;///< One-time prekey ID included in bundle
-  std::uint32_t signed_pre_key_id;///< Signed prekey ID included in bundle
-  std::uint32_t kyber_pre_key_id;///< Kyber PQ prekey ID included in bundle
+  std::uint32_t pre_key_id{};///< One-time prekey ID included in bundle
+  std::uint32_t signed_pre_key_id{};///< Signed prekey ID included in bundle
+  std::uint32_t kyber_pre_key_id{};///< Kyber PQ prekey ID included in bundle
 };
 
 /**
@@ -47,15 +47,15 @@ struct bundle_info
  */
 struct stored_message
 {
-  std::int64_t id;///< Database ID of the message
-  std::int64_t conversation_id;///< ID of the conversation this message belongs to
+  std::int64_t id{};///< Database ID of the message
+  std::int64_t conversation_id{};///< ID of the conversation this message belongs to
   MessageDirection direction;///< Message direction (Incoming or Outgoing)
-  std::uint64_t timestamp;///< Message timestamp (milliseconds since epoch)
+  std::uint64_t timestamp{};///< Message timestamp (milliseconds since epoch)
   MessageType message_type;///< Message type (Text, BundleAnnouncement, or System)
   std::string content;///< Message content (plaintext, DB encrypted by SQLCipher)
   DeliveryStatus delivery_status;///< Delivery status for outgoing messages
-  bool was_prekey_message;///< Whether this was a PreKey message
-  bool session_established;///< Whether session was established with this message
+  bool was_prekey_message{};///< Whether this was a PreKey message
+  bool session_established{};///< Whether session was established with this message
 };
 
 /**
@@ -63,11 +63,11 @@ struct stored_message
  */
 struct conversation
 {
-  std::int64_t id;///< Database ID of the conversation
+  std::int64_t id{};///< Database ID of the conversation
   std::string rdx_fingerprint;///< Contact's RDX fingerprint
-  std::uint64_t last_message_timestamp;///< Timestamp of most recent message
-  std::uint32_t unread_count;///< Number of unread messages
-  bool archived;///< Whether conversation is archived
+  std::uint64_t last_message_timestamp{};///< Timestamp of most recent message
+  std::uint32_t unread_count{};///< Number of unread messages
+  bool archived{};///< Whether conversation is archived
 };
 
 }// namespace radix_relay::signal

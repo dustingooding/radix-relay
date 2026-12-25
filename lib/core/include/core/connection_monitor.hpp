@@ -13,10 +13,10 @@ namespace radix_relay::core {
 
 struct transport_state
 {
-  bool connected;
+  bool connected{};
   std::string url;
   std::string error;
-  std::uint64_t timestamp;
+  std::uint64_t timestamp{};
 };
 
 struct connection_status

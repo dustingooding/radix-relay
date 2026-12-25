@@ -464,6 +464,7 @@ TEST_CASE("signal::bridge message history storage", "[signal][wrapper][message-h
 
       auto encrypted = alice->encrypt_message(bob_rdx, message_bytes);
       auto result = bob->decrypt_message(alice_rdx, encrypted);
+      CHECK(result.plaintext == message_bytes);
 
       auto alice_messages = alice->get_conversation_messages(bob_rdx, 10, 0);
       REQUIRE(alice_messages.size() == 1);

@@ -149,8 +149,8 @@ struct message_received
   std::string sender_rdx;///< RDX fingerprint of sender
   std::string sender_alias;///< Alias of sender (if known)
   std::string content;///< Decrypted message content
-  std::uint64_t timestamp;///< Message timestamp
-  bool should_republish_bundle;///< Whether to republish prekey bundle
+  std::uint64_t timestamp{};///< Message timestamp
+  bool should_republish_bundle{};///< Whether to republish prekey bundle
 };
 
 /// Notification of successfully established session
@@ -198,14 +198,14 @@ struct message_sent
 {
   std::string peer;///< RDX fingerprint of recipient
   std::string event_id;///< Nostr event ID
-  bool accepted;///< Whether relay accepted the message
+  bool accepted{};///< Whether relay accepted the message
 };
 
 /// Notification of published bundle status
 struct bundle_published
 {
   std::string event_id;///< Nostr event ID
-  bool accepted;///< Whether relay accepted the bundle
+  bool accepted{};///< Whether relay accepted the bundle
 };
 
 /// Notification of established subscription
@@ -230,7 +230,7 @@ namespace transport {
   struct connected
   {
     std::string url;///< Connected transport endpoint URL
-    transport_type type;///< Type of transport
+    transport_type type{};///< Type of transport
   };
 
   /// Notification of failed connection attempt
@@ -238,7 +238,7 @@ namespace transport {
   {
     std::string url;///< Transport endpoint URL
     std::string error_message;///< Failure reason
-    transport_type type;///< Type of transport
+    transport_type type{};///< Type of transport
   };
 
   /// Command to send data through transport
@@ -252,7 +252,7 @@ namespace transport {
   struct sent
   {
     std::string message_id;///< Message identifier
-    transport_type type;///< Type of transport
+    transport_type type{};///< Type of transport
   };
 
   /// Notification of failed send attempt
@@ -260,7 +260,7 @@ namespace transport {
   {
     std::string message_id;///< Message identifier
     std::string error_message;///< Failure reason
-    transport_type type;///< Type of transport
+    transport_type type{};///< Type of transport
   };
 
   /// Notification of received data from transport
