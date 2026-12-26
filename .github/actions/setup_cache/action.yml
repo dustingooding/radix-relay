@@ -68,7 +68,7 @@ runs:
           ~/.cargo/registry/index
           ~/.cargo/registry/cache
           ~/.cargo/git
-        key: ${{ runner.os }}-sources-${{ hashFiles('Dependencies.cmake', 'cmake/CPM.cmake', 'rust/Cargo.lock') }}
+        key: ${{ runner.os }}-sources-${{ hashFiles('Dependencies.cmake', 'cmake/CPM.cmake', 'cmake/PackageProject.cmake', 'rust/Cargo.lock') }}
         restore-keys: |
           ${{ runner.os }}-sources-
 
