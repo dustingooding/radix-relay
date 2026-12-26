@@ -95,12 +95,16 @@ runs:
         restore-keys: |
           ${{ runner.os }}-ccache-${{ inputs.preset }}-
 
+    # Slint's build script writes headers outside the Cargo directory. Cargo does not
+    # run it again for restored output, so the headers have to be restored as well.
     - name: Restore Cargo build output
       id: cargo
       if: runner.os != 'macOS'
       uses: actions/cache/restore@v4
       with:
-        path: out/build/${{ inputs.preset }}/cargo
+        path: |
+          out/build/${{ inputs.preset }}/cargo
+          out/build/${{ inputs.preset }}/_deps/slint-build/api/cpp/generated_include
         key: ${{ runner.os }}-cargo-${{ inputs.preset }}-${{ hashFiles('rust/Cargo.lock', 'Dependencies.cmake') }}
         restore-keys: |
           ${{ runner.os }}-cargo-${{ inputs.preset }}-

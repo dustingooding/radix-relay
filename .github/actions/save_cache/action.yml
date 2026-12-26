@@ -77,7 +77,9 @@ runs:
       if: inputs.cargo_hit != 'true'
       uses: actions/cache/save@v4
       with:
-        path: out/build/${{ inputs.preset }}/cargo
+        path: |
+          out/build/${{ inputs.preset }}/cargo
+          out/build/${{ inputs.preset }}/_deps/slint-build/api/cpp/generated_include
         key: ${{ inputs.cargo_key }}
 
     - name: Save Rust test build output
