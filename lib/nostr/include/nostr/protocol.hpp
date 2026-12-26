@@ -11,7 +11,7 @@
 namespace radix_relay::nostr::protocol {
 
 /// Minimum protocol version required for bundle announcements
-inline constexpr auto bundle_announcement_minimum_version = "0.4.0";
+inline constexpr auto bundle_announcement_minimum_version = "0.5.0";
 
 /**
  * @brief Nostr event kind identifiers.

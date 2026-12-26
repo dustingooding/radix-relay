@@ -1,11 +1,18 @@
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <nlohmann/json.hpp>
 #include <platform/env_utils.hpp>
 #include <signal/signal_bridge.hpp>
 #include <thread>
+
+namespace {
+constexpr std::uint32_t message_limit = 10;
+constexpr std::uint32_t page_size = 5;
+constexpr auto timestamp_gap = std::chrono::milliseconds(10);
+}// namespace
 
 TEST_CASE("signal::bridge basic functionality", "[signal][wrapper]")
 {
@@ -370,14 +377,16 @@ TEST_CASE("signal::bridge X3DH initial message from unknown sender", "[signal][w
       auto alice_contacts_before = alice->list_contacts();
       auto contacts_before_count = alice_contacts_before.size();
 
-      // Alice receives encrypted message with empty peer_hint (unknown sender)
+      // Alice receives a message from a Nostr key she has never seen
       // decrypt_message will:
       // 1. Detect this is a PreKeySignalMessage (initial message)
-      // 2. Extract Bob's identity key from the PreKeySignalMessage
-      // 3. Automatically create a contact for Bob with derived RDX fingerprint
-      // 4. Establish the session during decryption
+      // 2. Verify that Bob's Signal identity owns the Nostr key that sent it
+      // 3. Establish the session during decryption
+      // 4. Automatically create a contact for Bob
       // 5. Return the plaintext
-      auto result = alice->decrypt_message("", encrypted);
+      const auto bob_nostr_pubkey =
+        nlohmann::json::parse(bob->generate_empty_bundle_announcement("0.5.0"))["pubkey"].get<std::string>();
+      auto result = alice->decrypt_message(bob_nostr_pubkey, encrypted);
 
       // Assert: Message decrypts successfully
       std::string decrypted_str(result.plaintext.begin(), result.plaintext.end());
@@ -394,9 +403,8 @@ TEST_CASE("signal::bridge X3DH initial message from unknown sender", "[signal][w
       auto bob_rdx = bob->get_node_fingerprint();
 
       // Find Bob in the contact list (filter out any existing contacts like Alice herself)
-      auto bob_it = std::find_if(alice_contacts_after.begin(),
-        alice_contacts_after.end(),
-        [&bob_rdx](const auto &contact) { return contact.rdx_fingerprint == bob_rdx; });
+      auto bob_it = std::ranges::find_if(
+        alice_contacts_after, [&bob_rdx](const auto &contact) { return contact.rdx_fingerprint == bob_rdx; });
 
       CHECK(bob_it != alice_contacts_after.end());
       auto bob_contact = *bob_it;
@@ -466,12 +474,12 @@ TEST_CASE("signal::bridge message history storage", "[signal][wrapper][message-h
       auto result = bob->decrypt_message(alice_rdx, encrypted);
       CHECK(result.plaintext == message_bytes);
 
-      auto alice_messages = alice->get_conversation_messages(bob_rdx, 10, 0);
+      auto alice_messages = alice->get_conversation_messages(bob_rdx, message_limit, 0);
       REQUIRE(alice_messages.size() == 1);
       CHECK(alice_messages[0].direction == radix_relay::signal::MessageDirection::Outgoing);
       CHECK(alice_messages[0].content == plaintext);
 
-      auto bob_messages = bob->get_conversation_messages(alice_rdx, 10, 0);
+      auto bob_messages = bob->get_conversation_messages(alice_rdx, message_limit, 0);
       REQUIRE(bob_messages.size() == 1);
       CHECK(bob_messages[0].direction == radix_relay::signal::MessageDirection::Incoming);
       CHECK(bob_messages[0].content == plaintext);
@@ -495,7 +503,7 @@ TEST_CASE("signal::bridge message history storage", "[signal][wrapper][message-h
       const std::vector<uint8_t> msg1_bytes(msg1.begin(), msg1.end());
       auto encrypted1 = alice->encrypt_message(bob_rdx, msg1_bytes);
 
-      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      std::this_thread::sleep_for(timestamp_gap);
 
       const std::string msg2 = "Second message";
       const std::vector<uint8_t> msg2_bytes(msg2.begin(), msg2.end());
@@ -505,7 +513,7 @@ TEST_CASE("signal::bridge message history storage", "[signal][wrapper][message-h
       REQUIRE(conversations.size() == 1);
       CHECK(conversations[0].rdx_fingerprint == bob_rdx);
 
-      auto messages = alice->get_conversation_messages(bob_rdx, 10, 0);
+      auto messages = alice->get_conversation_messages(bob_rdx, message_limit, 0);
       REQUIRE(messages.size() == 2);
       CHECK(messages[0].content == msg2);
       CHECK(messages[1].content == msg1);
@@ -571,13 +579,13 @@ TEST_CASE("signal::bridge message history storage", "[signal][wrapper][message-h
       const std::vector<uint8_t> msg2_bytes(msg2.begin(), msg2.end());
       [[maybe_unused]] auto encrypted2 = alice->encrypt_message(bob_rdx, msg2_bytes);
 
-      auto messages = alice->get_conversation_messages(bob_rdx, 10, 0);
+      auto messages = alice->get_conversation_messages(bob_rdx, message_limit, 0);
       REQUIRE(messages.size() == 2);
 
       auto message_to_delete_id = messages[0].id;
       alice->delete_message(message_to_delete_id);
 
-      auto messages_after = alice->get_conversation_messages(bob_rdx, 10, 0);
+      auto messages_after = alice->get_conversation_messages(bob_rdx, message_limit, 0);
       REQUIRE(messages_after.size() == 1);
       CHECK(messages_after[0].content == msg1);
     }
@@ -604,12 +612,12 @@ TEST_CASE("signal::bridge message history storage", "[signal][wrapper][message-h
       const std::vector<uint8_t> msg2_bytes(msg2.begin(), msg2.end());
       [[maybe_unused]] auto encrypted2 = alice->encrypt_message(bob_rdx, msg2_bytes);
 
-      auto messages = alice->get_conversation_messages(bob_rdx, 10, 0);
+      auto messages = alice->get_conversation_messages(bob_rdx, message_limit, 0);
       REQUIRE(messages.size() == 2);
 
       alice->delete_conversation(bob_rdx);
 
-      auto messages_after = alice->get_conversation_messages(bob_rdx, 10, 0);
+      auto messages_after = alice->get_conversation_messages(bob_rdx, message_limit, 0);
       CHECK(messages_after.empty());
 
       auto conversations = alice->get_conversations(false);
@@ -630,17 +638,17 @@ TEST_CASE("signal::bridge message history storage", "[signal][wrapper][message-h
       auto bob_bundle_base64 = bob_bundle_json["content"].template get<std::string>();
       auto bob_rdx = alice->add_contact_and_establish_session_from_base64(bob_bundle_base64, "Bob");
 
-      for (int i = 0; i < 10; i++) {
+      for (std::uint32_t i = 0; i < message_limit; i++) {
         std::string msg = "Message " + std::to_string(i);
-        std::vector<uint8_t> msg_bytes(msg.begin(), msg.end());
+        const std::vector<uint8_t> msg_bytes(msg.begin(), msg.end());
         [[maybe_unused]] auto encrypted = alice->encrypt_message(bob_rdx, msg_bytes);
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
       }
 
-      auto page1 = alice->get_conversation_messages(bob_rdx, 5, 0);
+      auto page1 = alice->get_conversation_messages(bob_rdx, page_size, 0);
       REQUIRE(page1.size() == 5);
 
-      auto page2 = alice->get_conversation_messages(bob_rdx, 5, 5);
+      auto page2 = alice->get_conversation_messages(bob_rdx, page_size, page_size);
       REQUIRE(page2.size() == 5);
 
       CHECK(page1[0].timestamp > page2[0].timestamp);
@@ -670,7 +678,7 @@ TEST_CASE("signal::bridge message history storage", "[signal][wrapper][message-h
       const std::vector<uint8_t> msg2_bytes(msg2.begin(), msg2.end());
       [[maybe_unused]] auto encrypted2 = alice->encrypt_message(bob_rdx, msg2_bytes);
 
-      auto messages = alice->get_conversation_messages(bob_rdx, 10, 0);
+      auto messages = alice->get_conversation_messages(bob_rdx, message_limit, 0);
       REQUIRE(messages.size() == 2);
       CHECK(messages[0].timestamp > messages[1].timestamp);
       CHECK(messages[0].content == msg2);

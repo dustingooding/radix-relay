@@ -93,7 +93,7 @@ TEST_CASE("message_handler handles incoming bundle_announcement without establis
     event_data.id = "bundle_event_id";
     event_data.sig = "bundle_signature";
     event_data.tags.push_back({ "d", "radix_prekey_bundle_v1" });
-    event_data.tags.push_back({ "radix_version", "0.4.0" });
+    event_data.tags.push_back({ "radix_version", "0.5.0" });
 
     const radix_relay::nostr::events::incoming::bundle_announcement event{ event_data };
 
@@ -124,11 +124,11 @@ TEST_CASE("message_handler filters old version bundle announcements", "[message_
   {
     auto alice_bridge = std::make_shared<radix_relay::signal::bridge>(alice_path);
 
-    auto alice_bundle_info = alice_bridge->generate_prekey_bundle_announcement("0.4.0");
+    auto alice_bundle_info = alice_bridge->generate_prekey_bundle_announcement("0.5.0");
     auto alice_event_json = nlohmann::json::parse(alice_bundle_info.announcement_json);
     const std::string alice_bundle_base64 = alice_event_json["content"].get<std::string>();
 
-    SECTION("rejects bundle announcements with version < 0.4.0")
+    SECTION("rejects bundle announcements with version < 0.5.0")
     {
       radix_relay::nostr::protocol::event_data event_data;
       event_data.pubkey = "old_client_pubkey";
@@ -138,7 +138,7 @@ TEST_CASE("message_handler filters old version bundle announcements", "[message_
       event_data.id = "old_bundle_event_id";
       event_data.sig = "old_bundle_signature";
       event_data.tags.push_back({ "d", "radix_prekey_bundle_v1" });
-      event_data.tags.push_back({ "radix_version", "0.3.9" });
+      event_data.tags.push_back({ "radix_version", "0.4.9" });
 
       const radix_relay::nostr::events::incoming::bundle_announcement event{ event_data };
       const radix_relay::nostr::message_handler<radix_relay::signal::bridge> handler(alice_bridge);
@@ -147,7 +147,7 @@ TEST_CASE("message_handler filters old version bundle announcements", "[message_
       CHECK_FALSE(result.has_value());
     }
 
-    SECTION("accepts bundle announcements with version >= 0.4.0")
+    SECTION("accepts bundle announcements with version >= 0.5.0")
     {
       radix_relay::nostr::protocol::event_data event_data;
       event_data.pubkey = "new_client_pubkey";
@@ -157,7 +157,7 @@ TEST_CASE("message_handler filters old version bundle announcements", "[message_
       event_data.id = "new_bundle_event_id";
       event_data.sig = "new_bundle_signature";
       event_data.tags.push_back({ "d", "radix_prekey_bundle_v1" });
-      event_data.tags.push_back({ "radix_version", "0.4.0" });
+      event_data.tags.push_back({ "radix_version", "0.5.0" });
 
       const radix_relay::nostr::events::incoming::bundle_announcement event{ event_data };
       const radix_relay::nostr::message_handler<radix_relay::signal::bridge> handler(alice_bridge);
@@ -361,7 +361,7 @@ TEST_CASE("message_handler filters bundle announcements by version", "[message_h
       event_data.id = "test_event_id";
       event_data.sig = "test_signature";
       event_data.tags.push_back({ "d", "radix_prekey_bundle_v1" });
-      event_data.tags.push_back({ "radix_version", "0.3.0" });
+      event_data.tags.push_back({ "radix_version", "0.4.0" });
 
       const radix_relay::nostr::events::incoming::bundle_announcement event{ event_data };
       auto result = handler.handle(event);
@@ -369,9 +369,9 @@ TEST_CASE("message_handler filters bundle announcements by version", "[message_h
       CHECK_FALSE(result.has_value());
     }
 
-    SECTION("accepts bundles with version == 0.4.0")
+    SECTION("accepts bundles with version == 0.5.0")
     {
-      auto bundle_json_info = bridge->generate_prekey_bundle_announcement("0.4.0");
+      auto bundle_json_info = bridge->generate_prekey_bundle_announcement("0.5.0");
       auto event_json = nlohmann::json::parse(bundle_json_info.announcement_json);
 
       radix_relay::nostr::protocol::event_data event_data;
@@ -395,9 +395,9 @@ TEST_CASE("message_handler filters bundle announcements by version", "[message_h
       REQUIRE(result.has_value());
     }
 
-    SECTION("accepts bundles with version > 0.4.0")
+    SECTION("accepts bundles with version > 0.5.0")
     {
-      auto bundle_json_info = bridge->generate_prekey_bundle_announcement("0.5.0");
+      auto bundle_json_info = bridge->generate_prekey_bundle_announcement("0.6.0");
       auto event_json = nlohmann::json::parse(bundle_json_info.announcement_json);
 
       radix_relay::nostr::protocol::event_data event_data;
@@ -463,7 +463,7 @@ TEST_CASE("message_handler filters bundle announcements by content", "[message_h
       event_data.id = "test_event_id";
       event_data.sig = "test_signature";
       event_data.tags.push_back({ "d", "radix_prekey_bundle_v1" });
-      event_data.tags.push_back({ "radix_version", "0.4.0" });
+      event_data.tags.push_back({ "radix_version", "0.5.0" });
 
       const radix_relay::nostr::events::incoming::bundle_announcement event{ event_data };
       auto result = handler.handle(event);
@@ -479,7 +479,7 @@ TEST_CASE("message_handler filters bundle announcements by content", "[message_h
 
     SECTION("accepts bundles with non-empty content")
     {
-      auto bundle_json_info = bridge->generate_prekey_bundle_announcement("0.4.0");
+      auto bundle_json_info = bridge->generate_prekey_bundle_announcement("0.5.0");
       auto event_json = nlohmann::json::parse(bundle_json_info.announcement_json);
 
       radix_relay::nostr::protocol::event_data event_data;
