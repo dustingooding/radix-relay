@@ -18,12 +18,12 @@ TEST_CASE("protocol::event_data can be parsed from JSON", "[nostr][parse]")
   SECTION("parse valid Nostr event")
   {
     const auto test_timestamp = 1234567890U;
-    const auto radix_kind = radix_relay::nostr::protocol::kind::encrypted_message;
+    const auto radix_kind = radix_relay::nostr::protocol::kind::session_request;
     const std::string json_event = R"({
       "id": "a1b2c3d4e5f6789012345678901234567890123456789012345678901234567890",
       "pubkey": "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
       "created_at": 1234567890,
-      "kind": 40001,
+      "kind": 40003,
       "tags": [
         ["p", "recipient_pubkey"]
       ],
@@ -152,7 +152,7 @@ TEST_CASE("protocol::event_data can be serialized to JSON", "[nostr][serialize]"
   SECTION("serialize complete event")
   {
     const auto test_timestamp = 1234567890U;
-    const auto radix_kind = radix_relay::nostr::protocol::kind::encrypted_message;
+    const auto radix_kind = radix_relay::nostr::protocol::kind::session_request;
     const radix_relay::nostr::protocol::event_data event{ .id = "test_id",
       .pubkey = "test_pubkey",
       .created_at = test_timestamp,
@@ -204,7 +204,7 @@ TEST_CASE("protocol::event_data round-trip serialization", "[nostr][roundtrip]")
   SECTION("complex event with multiple tags")
   {
     const auto test_timestamp = 1234567890U;
-    const auto radix_kind = radix_relay::nostr::protocol::kind::encrypted_message;
+    const auto radix_kind = radix_relay::nostr::protocol::kind::session_request;
     const radix_relay::nostr::protocol::event_data original{
       .id = "a1b2c3d4e5f6789012345678901234567890123456789012345678901234567890",
       .pubkey = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
@@ -255,25 +255,6 @@ TEST_CASE("protocol::event_data factory methods create correct message types", "
     CHECK(event.tags[1] == std::vector<std::string>{ "radix_capabilities", "mesh,nostr" });
     CHECK(
       event.tags[2] == std::vector<std::string>{ "radix_version", std::string{ radix_relay::cmake::project_version } });
-  }
-
-  SECTION("create encrypted message")
-  {
-    const auto timestamp = 1234567890U;
-    const std::string recipient_pubkey = "test_recipient_pubkey";
-    const std::string encrypted_payload = "encrypted_signal_payload";
-
-    auto event = radix_relay::nostr::protocol::event_data::create_encrypted_message(
-      timestamp, recipient_pubkey, encrypted_payload);
-
-    CHECK(event.pubkey.empty());// Not provided to create_encrypted_message
-    CHECK(event.created_at == timestamp);
-    CHECK(event.kind == radix_relay::nostr::protocol::kind::encrypted_message);
-    CHECK(event.content == encrypted_payload);
-    REQUIRE(event.tags.size() == 2);
-    CHECK(event.tags[0] == std::vector<std::string>{ "p", recipient_pubkey });
-    CHECK(
-      event.tags[1] == std::vector<std::string>{ "radix_version", std::string{ radix_relay::cmake::project_version } });
   }
 
   SECTION("create session request message")

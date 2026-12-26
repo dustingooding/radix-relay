@@ -24,7 +24,7 @@ The transport layer provides a unified interface for multiple communication mech
 **Nostr Protocol** ([lib/nostr/](https://github.com/dustingooding/radix-relay/tree/main/lib/nostr))
 
 - Event types: OK, EOSE, EVENT, REQ, CLOSE
-- Message kinds: encrypted_message (40001), bundle_announcement (30078)
+- Message kinds: gift_wrap (1059), bundle_announcement (30078)
 - JSON serialization/deserialization
 - Tag parsing and validation
 

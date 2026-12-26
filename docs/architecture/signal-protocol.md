@@ -152,11 +152,16 @@ The "parameterized replaceable" property ensures each node has exactly one curre
 
 ### Encrypted Messages
 
-Encrypted messages are published as Nostr kind 40001 events with:
+Encrypted messages are published as Nostr kind 1059 events (gift wraps), which hide the sender from relays:
 
-- Signal Protocol encrypted payload
-- Recipient public key in event tags
-- Sender's identity signature
+- The event is signed by a throwaway key that is used once
+- The recipient's public key is in the event tags, so that relays can deliver it
+- The public timestamp is moved up to 2 days into the past
+- The sender's identity, the real send time, and the Signal Protocol payload are encrypted
+
+The throwaway-key envelope only hides who sent a message. The Signal Protocol session inside it protects the contents. The envelope is not forward secret: someone who obtains a recipient's Nostr key can learn who sent them recorded messages, but cannot read them.
+
+Relays can still see the recipient, the approximate size of each message, when an event reaches them, and the IP address of whoever publishes it.
 
 ### Discovery
 
@@ -171,7 +176,7 @@ When your node connects to a relay:
 1. Performs key maintenance (checks rotation periods, replenishes pool)
 2. Publishes bundle if keys rotated (approximately every 7 days)
 3. Subscribes to peer identity announcements (kind 30078)
-4. Subscribes to incoming encrypted messages (kind 40001)
+4. Subscribes to incoming encrypted messages (kind 1059), starting 2 days before the last completed sync
 
 ### On Message Reception
 

@@ -11,7 +11,7 @@
 namespace radix_relay::nostr::protocol {
 
 /// Minimum protocol version required for bundle announcements
-inline constexpr auto bundle_announcement_minimum_version = "0.5.0";
+inline constexpr auto bundle_announcement_minimum_version = "0.6.0";
 
 /**
  * @brief Nostr event kind identifiers.
@@ -25,11 +25,11 @@ enum class kind : std::uint16_t {
   contact_list = 3,///< Contact list (NIP-02)
   encrypted_dm = 4,///< Encrypted direct message (NIP-04)
   reaction = 7,///< Reaction to an event (NIP-25)
+  gift_wrap = 1059,///< Encrypted event from a throwaway key, which hides its sender (NIP-59)
 
   parameterized_replaceable_start = 30000,///< Start of parameterized replaceable range
   bundle_announcement = 30078,///< Radix: Signal Protocol prekey bundle
 
-  encrypted_message = 40001,///< Radix: Encrypted message via Signal Protocol
   identity_announcement = 40002,///< Radix: Node identity announcement
   session_request = 40003,///< Radix: Session establishment request
   node_status = 40004,///< Radix: Node status update
@@ -100,18 +100,6 @@ struct event_data
     const std::string &bundle_hex) -> event_data;
 
   /**
-   * @brief Creates an encrypted message event.
-   *
-   * @param timestamp Unix timestamp
-   * @param recipient_pubkey Nostr public key of recipient
-   * @param encrypted_payload Encrypted message content
-   * @return Constructed event_data
-   */
-  [[nodiscard]] static auto create_encrypted_message(std::uint64_t timestamp,
-    const std::string &recipient_pubkey,
-    const std::string &encrypted_payload) -> event_data;
-
-  /**
    * @brief Creates a session establishment request event.
    *
    * @param sender_pubkey Nostr public key of sender
@@ -128,7 +116,7 @@ struct event_data
   /**
    * @brief Checks if event is a Radix-specific message type.
    *
-   * @return true if kind is 40001-40004, false otherwise
+   * @return true if the kind is defined by Radix Relay, false otherwise
    */
   [[nodiscard]] auto is_radix_message() const -> bool;
 

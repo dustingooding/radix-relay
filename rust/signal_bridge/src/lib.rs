@@ -6,7 +6,9 @@
 mod legacy_schema;
 
 use base64::Engine;
-use lotl::integrations::nostr::{NostrBundleInfo, NostrConfig};
+use lotl::integrations::nostr::{
+    NostrBundleInfo, NostrConfig, NostrUnwrapResult, NOSTR_TIMESTAMP_JITTER,
+};
 use lotl::message_history::{
     self, DeliveryStatus, ExtendedConversationRecord, MessageType, StoredMessage,
 };
@@ -22,6 +24,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const RADIX_FINGERPRINT_SALT: &str = "radix-identity-fingerprint";
 const RADIX_FINGERPRINT_PREFIX: &str = "RDX:";
 const RADIX_NOSTR_DERIVATION_CONTEXT: &str = "radix_relay_nostr_derivation";
+const GIFT_WRAP_KIND: u32 = 1059;
 
 /// Main bridge between C++ and Rust Signal Protocol implementation.
 /// Wraps the lotl library with Radix-specific configuration.
@@ -30,9 +33,13 @@ pub struct SignalBridge {
     nostr_config: NostrConfig,
 }
 
-/// Result of decrypting an incoming message
-pub struct DecryptionResult {
+/// Message unwrapped from a Nostr event
+#[derive(Debug)]
+pub struct ReceivedMessage {
+    pub sender_rdx: String,
     pub plaintext: Vec<u8>,
+    /// When the sender sent it, in milliseconds since the Unix epoch
+    pub timestamp: u64,
     pub should_republish_bundle: bool,
 }
 
@@ -88,7 +95,7 @@ impl SignalBridge {
         Ok(Self { lotl, nostr_config })
     }
 
-    fn get_last_message_timestamp(&self) -> Result<u64, SignalBridgeError> {
+    fn messages_synced_at(&self) -> Result<u64, SignalBridgeError> {
         let conn = self.lotl.connection();
         let conn = conn.lock().unwrap();
         let mut stmt = conn
@@ -104,13 +111,11 @@ impl SignalBridge {
         }
     }
 
-    fn update_last_message_timestamp(&self, timestamp: u64) -> Result<(), SignalBridgeError> {
-        self.set_last_message_timestamp(timestamp)
-    }
-
-    fn set_last_message_timestamp(&self, timestamp: u64) -> Result<(), SignalBridgeError> {
+    /// Records when the relay had delivered every message stored for us
+    fn record_messages_synced(&self, timestamp: u64) -> Result<(), SignalBridgeError> {
         let conn = self.lotl.connection();
         let conn = conn.lock().unwrap();
+        // The key keeps the name that earlier versions gave it
         conn.execute(
             "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('last_message_timestamp', ?1, strftime('%s', 'now'))",
             [timestamp.to_string()],
@@ -136,11 +141,14 @@ impl SignalBridge {
         Ok(())
     }
 
-    pub async fn encrypt_message(
+    /// Encrypts a message for a peer and wraps it in a Nostr event that hides who sent it
+    ///
+    /// Returns the event as JSON, ready to publish.
+    pub async fn wrap_message(
         &mut self,
         peer: &str,
         plaintext: &[u8],
-    ) -> Result<Vec<u8>, SignalBridgeError> {
+    ) -> Result<String, SignalBridgeError> {
         if peer.is_empty() {
             return Err(SignalBridgeError::InvalidInput(
                 "Specify a peer name".to_string(),
@@ -156,15 +164,14 @@ impl SignalBridge {
             )));
         }
 
-        let ciphertext = self
+        self.peer_nostr_pubkey(&session_address)?;
+
+        let event_json = self
             .lotl
-            .encrypt_for_nostr(&session_address, plaintext, &self.nostr_config)
+            .wrap_for_nostr(&session_address, plaintext, &self.nostr_config)
             .await?;
 
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| SignalBridgeError::Protocol(e.to_string()))?
-            .as_millis() as i64;
+        let timestamp = unix_time_ms()? as i64;
 
         let conn = self.lotl.connection();
         let conn = conn.lock().unwrap();
@@ -174,53 +181,51 @@ impl SignalBridge {
             eprintln!("Warning: Failed to store outgoing message: {}", e);
         }
 
-        Ok(ciphertext)
+        Ok(event_json)
     }
 
-    pub async fn decrypt_message(
+    /// Unwraps a gift-wrap event, returning `None` if it holds no new message for us
+    pub async fn unwrap_message(
         &mut self,
-        peer_hint: &str,
-        ciphertext_bytes: &[u8],
-    ) -> Result<DecryptionResult, SignalBridgeError> {
-        if ciphertext_bytes.is_empty() {
-            return Err(SignalBridgeError::InvalidInput(
-                "Provide a message to decrypt".to_string(),
-            ));
-        }
-
-        let sender_nostr_pubkey = self.resolve_nostr_pubkey(peer_hint);
-        let decrypted = self
+        event_json: &str,
+    ) -> Result<Option<ReceivedMessage>, SignalBridgeError> {
+        let message = match self
             .lotl
-            .decrypt_from_nostr(&sender_nostr_pubkey, ciphertext_bytes, &self.nostr_config)
-            .await?;
+            .unwrap_from_nostr(event_json, &self.nostr_config)
+            .await?
+        {
+            NostrUnwrapResult::Message(message) => message,
+            NostrUnwrapResult::AlreadyProcessed | NostrUnwrapResult::NotLotl => return Ok(None),
+        };
 
-        if decrypted.is_new_contact {
-            let auto_alias = format!("Unknown-{}", &sender_nostr_pubkey[..8]);
-            self.assign_contact_alias(&decrypted.fingerprint, &auto_alias)?;
+        if message.is_new_contact {
+            let nostr_pubkey = self.peer_nostr_pubkey(&message.fingerprint)?;
+            let auto_alias = format!("Unknown-{}", &nostr_pubkey[..8]);
+            self.assign_contact_alias(&message.fingerprint, &auto_alias)?;
         }
 
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| SignalBridgeError::Protocol(e.to_string()))?
-            .as_millis() as i64;
+        // A sender whose clock runs ahead must not pin their message to the end of the conversation
+        let timestamp = message.sent_at_ms.min(unix_time_ms()?);
 
         let conn = self.lotl.connection();
         let conn = conn.lock().unwrap();
         if let Err(e) = message_history::store_incoming_message(
             &conn,
-            &decrypted.fingerprint,
-            timestamp,
-            &decrypted.plaintext,
-            decrypted.pre_key_consumed,
-            decrypted.pre_key_consumed,
+            &message.fingerprint,
+            timestamp as i64,
+            &message.plaintext,
+            message.pre_key_consumed,
+            message.pre_key_consumed,
         ) {
             eprintln!("Warning: Failed to store incoming message: {}", e);
         }
 
-        Ok(DecryptionResult {
-            plaintext: decrypted.plaintext,
-            should_republish_bundle: decrypted.pre_key_consumed,
-        })
+        Ok(Some(ReceivedMessage {
+            sender_rdx: message.fingerprint,
+            plaintext: message.plaintext,
+            timestamp,
+            should_republish_bundle: message.pre_key_consumed,
+        }))
     }
 
     pub async fn generate_pre_key_bundle(&mut self) -> Result<NostrBundleInfo, SignalBridgeError> {
@@ -305,6 +310,10 @@ impl SignalBridge {
             })
     }
 
+    /// Creates a subscription for messages to us
+    ///
+    /// Without an explicit `since_timestamp`, it starts from the last sync. That start is moved
+    /// back, because senders randomize the public timestamps of their events.
     pub fn create_subscription_for_self(
         &self,
         subscription_id: &str,
@@ -316,11 +325,12 @@ impl SignalBridge {
         let since = if since_timestamp > 0 {
             since_timestamp
         } else {
-            self.get_last_message_timestamp()?
+            self.messages_synced_at()?
+                .saturating_sub(NOSTR_TIMESTAMP_JITTER.as_secs())
         };
 
         let mut filter = serde_json::json!({
-            "kinds": [40001],
+            "kinds": [GIFT_WRAP_KIND],
             "#p": [our_pubkey]
         });
 
@@ -623,14 +633,6 @@ impl SignalBridge {
         })
     }
 
-    /// Resolves a peer identifier to their Nostr public key, or returns it unchanged if unknown
-    fn resolve_nostr_pubkey(&self, peer: &str) -> String {
-        match self.lookup_contact(peer) {
-            Ok(contact) if !contact.nostr_pubkey.is_empty() => contact.nostr_pubkey,
-            _ => peer.to_string(),
-        }
-    }
-
     /// Resolves a peer identifier (fingerprint, alias, or nostr pubkey) to a fingerprint
     fn resolve_peer_fingerprint(&self, peer: &str) -> Result<String, SignalBridgeError> {
         if self.lotl.lookup_contact(peer)?.is_some() {
@@ -642,6 +644,10 @@ impl SignalBridge {
             Err(_) => Ok(peer.to_string()),
         }
     }
+}
+
+fn unix_time_ms() -> Result<u64, SignalBridgeError> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64)
 }
 
 // --- Error types ---
@@ -742,9 +748,13 @@ mod ffi {
         pub pre_keys_replenished: bool,
     }
 
-    #[derive(Clone, Debug)]
-    pub struct DecryptionResult {
+    /// Outcome of unwrapping an event. The other fields are empty if `has_message` is false.
+    #[derive(Clone, Debug, Default)]
+    pub struct UnwrapResult {
+        pub has_message: bool,
+        pub sender_rdx: String,
         pub plaintext: Vec<u8>,
+        pub timestamp: u64,
         pub should_republish_bundle: bool,
     }
 
@@ -791,17 +801,9 @@ mod ffi {
 
         fn new_signal_bridge(db_path: &str) -> Result<Box<SignalBridge>>;
 
-        fn encrypt_message(
-            bridge: &mut SignalBridge,
-            peer: &str,
-            plaintext: &[u8],
-        ) -> Result<Vec<u8>>;
+        fn wrap_message(bridge: &mut SignalBridge, peer: &str, plaintext: &[u8]) -> Result<String>;
 
-        fn decrypt_message(
-            bridge: &mut SignalBridge,
-            peer: &str,
-            ciphertext: &[u8],
-        ) -> Result<DecryptionResult>;
+        fn unwrap_message(bridge: &mut SignalBridge, event_json: &str) -> Result<UnwrapResult>;
 
         fn generate_pre_key_bundle(bridge: &mut SignalBridge) -> Result<PreKeyBundleWithMetadata>;
 
@@ -815,21 +817,13 @@ mod ffi {
 
         fn sign_nostr_event(bridge: &mut SignalBridge, event_json: &str) -> Result<String>;
 
-        fn create_and_sign_encrypted_message(
-            bridge: &mut SignalBridge,
-            session_id: &str,
-            encrypted_content: &str,
-            timestamp: u64,
-            project_version: &str,
-        ) -> Result<String>;
-
         fn create_subscription_for_self(
             bridge: &mut SignalBridge,
             subscription_id: &str,
             since_timestamp: u64,
         ) -> Result<String>;
 
-        fn update_last_message_timestamp(bridge: &mut SignalBridge, timestamp: u64) -> Result<()>;
+        fn record_messages_synced(bridge: &mut SignalBridge, timestamp: u64) -> Result<()>;
 
         fn lookup_contact(bridge: &mut SignalBridge, identifier: &str) -> Result<ContactInfo>;
 
@@ -918,27 +912,30 @@ pub fn new_signal_bridge(db_path: &str) -> Result<Box<SignalBridge>, Box<dyn std
     Ok(Box::new(bridge))
 }
 
-pub fn encrypt_message(
+pub fn wrap_message(
     bridge: &mut SignalBridge,
     peer: &str,
     plaintext: &[u8],
-) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+) -> Result<String, Box<dyn std::error::Error>> {
     let rt = tokio::runtime::Runtime::new()?;
-    rt.block_on(bridge.encrypt_message(peer, plaintext))
-        .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })
+    Ok(rt.block_on(bridge.wrap_message(peer, plaintext))?)
 }
 
-pub fn decrypt_message(
+pub fn unwrap_message(
     bridge: &mut SignalBridge,
-    peer: &str,
-    ciphertext: &[u8],
-) -> Result<ffi::DecryptionResult, Box<dyn std::error::Error>> {
+    event_json: &str,
+) -> Result<ffi::UnwrapResult, Box<dyn std::error::Error>> {
     let rt = tokio::runtime::Runtime::new()?;
-    let result = rt.block_on(bridge.decrypt_message(peer, ciphertext))?;
-    Ok(ffi::DecryptionResult {
-        plaintext: result.plaintext,
-        should_republish_bundle: result.should_republish_bundle,
-    })
+    let received = rt.block_on(bridge.unwrap_message(event_json))?;
+    Ok(
+        received.map_or_else(ffi::UnwrapResult::default, |message| ffi::UnwrapResult {
+            has_message: true,
+            sender_rdx: message.sender_rdx,
+            plaintext: message.plaintext,
+            timestamp: message.timestamp,
+            should_republish_bundle: message.should_republish_bundle,
+        }),
+    )
 }
 
 pub fn generate_pre_key_bundle(
@@ -1033,32 +1030,6 @@ pub fn sign_nostr_event(
     serde_json::to_string(&event).map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })
 }
 
-pub fn create_and_sign_encrypted_message(
-    bridge: &mut SignalBridge,
-    session_id: &str,
-    encrypted_content: &str,
-    timestamp: u64,
-    project_version: &str,
-) -> Result<String, Box<dyn std::error::Error>> {
-    let recipient_pubkey = bridge.peer_nostr_pubkey(session_id)?;
-
-    let event_json = serde_json::json!({
-        "id": "",
-        "pubkey": "",
-        "created_at": timestamp,
-        "kind": 40001,
-        "tags": [
-            ["p", recipient_pubkey],
-            ["radix_version", project_version]
-        ],
-        "content": encrypted_content,
-        "sig": ""
-    });
-
-    let event_json_str = serde_json::to_string(&event_json)?;
-    sign_nostr_event(bridge, &event_json_str)
-}
-
 pub fn create_subscription_for_self(
     bridge: &mut SignalBridge,
     subscription_id: &str,
@@ -1069,12 +1040,12 @@ pub fn create_subscription_for_self(
         .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })
 }
 
-pub fn update_last_message_timestamp(
+pub fn record_messages_synced(
     bridge: &mut SignalBridge,
     timestamp: u64,
 ) -> Result<(), Box<dyn std::error::Error>> {
     bridge
-        .update_last_message_timestamp(timestamp)
+        .record_messages_synced(timestamp)
         .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })
 }
 
@@ -1281,7 +1252,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn test_alice_bob_encrypt_decrypt() -> Result<(), Box<dyn std::error::Error>> {
+    async fn test_alice_bob_wrap_unwrap() -> Result<(), Box<dyn std::error::Error>> {
         let temp_dir = std::env::temp_dir();
         let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
 
@@ -1302,9 +1273,10 @@ mod tests {
             .await?;
 
         let plaintext = b"Hello Bob! This is Alice.";
-        let ciphertext = alice.encrypt_message(&bob_rdx, plaintext).await?;
-        let result = bob.decrypt_message(&alice_rdx, &ciphertext).await?;
+        let event = alice.wrap_message(&bob_rdx, plaintext).await?;
+        let result = bob.unwrap_message(&event).await?.unwrap();
 
+        assert_eq!(result.sender_rdx, alice_rdx);
         assert_eq!(plaintext.as_slice(), result.plaintext.as_slice());
 
         let _ = std::fs::remove_file(&alice_db);
@@ -1383,23 +1355,23 @@ mod tests {
         let db_path = temp_dir.join(format!("test_empty_peer_{}.db", ts));
 
         let mut bridge = SignalBridge::new(db_path.to_str().unwrap()).await.unwrap();
-        let result = bridge.encrypt_message("", b"test").await;
+        let result = bridge.wrap_message("", b"test").await;
         assert!(result.is_err());
 
         let _ = std::fs::remove_file(&db_path);
     }
 
     #[tokio::test]
-    async fn test_decrypt_empty_ciphertext() {
+    async fn test_unwrap_malformed_event() {
         let temp_dir = std::env::temp_dir();
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_millis();
-        let db_path = temp_dir.join(format!("test_empty_cipher_{}.db", ts));
+        let db_path = temp_dir.join(format!("test_empty_event_{}.db", ts));
 
         let mut bridge = SignalBridge::new(db_path.to_str().unwrap()).await.unwrap();
-        let result = bridge.decrypt_message("alice", &[]).await;
+        let result = bridge.unwrap_message("").await;
         assert!(result.is_err());
 
         let _ = std::fs::remove_file(&db_path);
@@ -1415,7 +1387,7 @@ mod tests {
         let db_path = temp_dir.join(format!("test_no_session_{}.db", ts));
 
         let mut bridge = SignalBridge::new(db_path.to_str().unwrap()).await.unwrap();
-        let result = bridge.encrypt_message("unknown_peer", b"test").await;
+        let result = bridge.wrap_message("unknown_peer", b"test").await;
         assert!(result.is_err());
 
         let _ = std::fs::remove_file(&db_path);
@@ -1517,19 +1489,18 @@ mod tests {
 
         // Bob sends first (PreKeySignalMessage)
         let msg1 = b"Hello Alice!";
-        let cipher1 = bob.encrypt_message(&alice_rdx, msg1).await?;
-        let result1 = alice.decrypt_message(&bob_nostr, &cipher1).await?;
+        let event1 = bob.wrap_message(&alice_rdx, msg1).await?;
+        let result1 = alice.unwrap_message(&event1).await?.unwrap();
         assert_eq!(result1.plaintext, msg1);
         assert!(result1.should_republish_bundle);
 
         // Alice replies (session created from decrypting Bob's PreKeySignalMessage)
         let bob_contact = alice.lookup_contact(&bob_nostr)?;
         let msg2 = b"Hi Bob!";
-        let cipher2 = alice
-            .encrypt_message(&bob_contact.rdx_fingerprint, msg2)
+        let event2 = alice
+            .wrap_message(&bob_contact.rdx_fingerprint, msg2)
             .await?;
-        let alice_nostr = alice.derive_nostr_keys()?.public_key().to_string();
-        let result2 = bob.decrypt_message(&alice_nostr, &cipher2).await?;
+        let result2 = bob.unwrap_message(&event2).await?.unwrap();
         assert_eq!(result2.plaintext, msg2);
 
         let _ = std::fs::remove_file(&alice_db);
@@ -1553,7 +1524,7 @@ mod tests {
             .await?;
 
         let plaintext = b"Test outgoing message";
-        let _ciphertext = bob.encrypt_message(&alice_rdx, plaintext).await?;
+        let _event = bob.wrap_message(&alice_rdx, plaintext).await?;
 
         let conn = bob.lotl.connection();
         let conn = conn.lock().unwrap();
@@ -1563,6 +1534,32 @@ mod tests {
 
         let _ = std::fs::remove_file(&alice_db);
         let _ = std::fs::remove_file(&bob_db);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_message_subscription_allows_for_randomized_timestamps(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+        let db_path = std::env::temp_dir().join(format!("test_subscription_{}.db", ts));
+        let bridge = SignalBridge::new(db_path.to_str().unwrap()).await?;
+        let filter = |since| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+            let json = bridge.create_subscription_for_self("id", since)?;
+            Ok(serde_json::from_str::<serde_json::Value>(&json)?[2].clone())
+        };
+
+        assert_eq!(filter(0)?["kinds"], serde_json::json!([1059]));
+        assert!(filter(0)?.get("since").is_none());
+
+        let synced_at = 1_700_000_000;
+        bridge.record_messages_synced(synced_at)?;
+        assert_eq!(
+            filter(0)?["since"],
+            synced_at - NOSTR_TIMESTAMP_JITTER.as_secs()
+        );
+        assert_eq!(filter(synced_at)?["since"], synced_at);
+
+        let _ = std::fs::remove_file(&db_path);
         Ok(())
     }
 

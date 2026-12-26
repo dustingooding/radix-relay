@@ -19,10 +19,11 @@ namespace incoming {
     explicit identity_announcement(const protocol::event_data &event) : protocol::event_data(event) {}
   };
 
-  /// Received encrypted message event (kind 40001)
-  struct encrypted_message : protocol::event_data
+  /// Received gift-wrap event, which may hold an encrypted message for this node
+  struct gift_wrap
   {
-    explicit encrypted_message(const protocol::event_data &event) : protocol::event_data(event) {}
+    std::string event_json;///< Complete event, whose signature is checked when it is unwrapped
+    explicit gift_wrap(std::string json) : event_json(std::move(json)) {}
   };
 
   /// Received session establishment request
@@ -77,12 +78,6 @@ namespace outgoing {
   struct identity_announcement : protocol::event_data
   {
     explicit identity_announcement(const protocol::event_data &event) : protocol::event_data(event) {}
-  };
-
-  /// Encrypted message to send
-  struct encrypted_message : protocol::event_data
-  {
-    explicit encrypted_message(const protocol::event_data &event) : protocol::event_data(event) {}
   };
 
   /// Session establishment request to send

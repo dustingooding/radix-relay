@@ -23,12 +23,14 @@ struct key_maintenance_result
 };
 
 /**
- * @brief Result of decrypting a received message.
+ * @brief A message unwrapped from a Nostr event.
  */
-struct decryption_result
+struct received_message
 {
+  std::string sender_rdx;///< RDX fingerprint of the proven sender
   std::vector<uint8_t> plaintext;///< Decrypted message content
-  bool should_republish_bundle{};///< Whether sender exhausted our prekeys
+  std::uint64_t timestamp{};///< When the sender sent it (milliseconds since epoch)
+  bool should_republish_bundle{};///< Whether the message used up one of our prekeys
 };
 
 /**

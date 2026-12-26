@@ -78,7 +78,7 @@ TEST_CASE("Signal Bridge Performance Benchmarks", "[benchmark][signal]")
     const std::string plaintext = "Benchmark message for encryption/decryption testing";
     const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
 
-    BENCHMARK("Encrypt message") { return alice_bridge->encrypt_message(bob_rdx, message_bytes); };
+    BENCHMARK("Wrap message") { return alice_bridge->wrap_message(bob_rdx, message_bytes); };
 
     alice_bridge.reset();
     bob_bridge.reset();
@@ -86,7 +86,7 @@ TEST_CASE("Signal Bridge Performance Benchmarks", "[benchmark][signal]")
     std::filesystem::remove(bob_db);
   }
 
-  SECTION("Message decryption with metadata")
+  SECTION("Message unwrapping")
   {
     const auto alice_db = (std::filesystem::temp_directory_path() / "bench_decrypt_meta_alice.db").string();
     const auto bob_db = (std::filesystem::temp_directory_path() / "bench_decrypt_meta_bob.db").string();
@@ -105,22 +105,21 @@ TEST_CASE("Signal Bridge Performance Benchmarks", "[benchmark][signal]")
     const std::string bob_bundle_base64 = bob_bundle_parsed["content"].template get<std::string>();
 
     const auto bob_rdx = alice_bridge->add_contact_and_establish_session_from_base64(bob_bundle_base64, "bob");
-    const auto alice_rdx = bob_bridge->add_contact_and_establish_session_from_base64(alice_bundle_base64, "alice");
+    std::ignore = bob_bridge->add_contact_and_establish_session_from_base64(alice_bundle_base64, "alice");
 
     const std::string plaintext = "Benchmark message for encryption/decryption testing";
     const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
 
-    BENCHMARK_ADVANCED("Decrypt message with metadata")(Catch::Benchmark::Chronometer meter)
+    BENCHMARK_ADVANCED("Unwrap message")(Catch::Benchmark::Chronometer meter)
     {
-      std::vector<std::vector<uint8_t>> encrypted_messages;
-      encrypted_messages.reserve(static_cast<std::size_t>(meter.runs()));
+      std::vector<std::string> events;
+      events.reserve(static_cast<std::size_t>(meter.runs()));
       for (std::size_t i = 0; std::cmp_less(i, meter.runs()); ++i) {
-        encrypted_messages.push_back(alice_bridge->encrypt_message(bob_rdx, message_bytes));
+        events.push_back(alice_bridge->wrap_message(bob_rdx, message_bytes));
       }
 
-      meter.measure([&](std::size_t idx) -> decryption_result {
-        return bob_bridge->decrypt_message(alice_rdx, encrypted_messages[idx]);
-      });
+      meter.measure(
+        [&](std::size_t idx) -> std::optional<received_message> { return bob_bridge->unwrap_message(events[idx]); });
     };
 
     alice_bridge.reset();

@@ -5,8 +5,6 @@
 #include <concepts/signal_bridge.hpp>
 #include <core/events.hpp>
 #include <core/semver_utils.hpp>
-#include <ctime>
-#include <fmt/format.h>
 #include <internal_use_only/config.hpp>
 #include <iterator>
 #include <memory>
@@ -16,6 +14,7 @@
 #include <nostr/semver_utils.hpp>
 #include <optional>
 #include <spdlog/spdlog.h>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -52,39 +51,24 @@ public:
   explicit message_handler(std::shared_ptr<Bridge> bridge) : bridge_(bridge) {}
 
   /**
-   * @brief Handles an incoming encrypted message event.
+   * @brief Handles an incoming gift-wrap event.
    *
-   * @param event Encrypted message from Nostr relay
-   * @return message_received event if decryption successful, std::nullopt on failure
+   * @param event Gift wrap from Nostr relay
+   * @return message_received event, or std::nullopt if it holds no new message for this node
    */
-  [[nodiscard]] auto handle(const nostr::events::incoming::encrypted_message &event)
+  [[nodiscard]] auto handle(const nostr::events::incoming::gift_wrap &event)
     -> std::optional<core::events::message_received>
   {
-    std::vector<uint8_t> encrypted_bytes;
-    constexpr int hex_base = 16;
-    for (size_t i = 0; i < event.content.length(); i += 2) {
-      auto byte_string = event.content.substr(i, 2);
-      auto byte_value = static_cast<uint8_t>(std::stoul(byte_string, nullptr, hex_base));
-      encrypted_bytes.push_back(byte_value);
-    }
+    const auto message = bridge_->unwrap_message(event.event_json);
+    if (not message.has_value()) { return std::nullopt; }
 
-    // Pass Nostr pubkey as peer_hint - decrypt_message will:
-    // - For PreKeySignalMessage: extract identity key and create contact automatically
-    // - For SignalMessage: look up existing contact by this pubkey
-    auto result = bridge_->decrypt_message(event.pubkey, encrypted_bytes);
+    const auto sender = bridge_->lookup_contact(message->sender_rdx);
 
-    const std::string decrypted_content(result.plaintext.begin(), result.plaintext.end());
-
-    bridge_->update_last_message_timestamp(event.created_at);
-
-    // After successful decryption, get the sender's contact info (now guaranteed to exist)
-    auto sender_contact = bridge_->lookup_contact(event.pubkey);
-
-    return core::events::message_received{ .sender_rdx = sender_contact.rdx_fingerprint,
-      .sender_alias = sender_contact.user_alias,
-      .content = decrypted_content,
-      .timestamp = event.created_at,
-      .should_republish_bundle = result.should_republish_bundle };
+    return core::events::message_received{ .sender_rdx = message->sender_rdx,
+      .sender_alias = sender.user_alias,
+      .content = std::string(message->plaintext.begin(), message->plaintext.end()),
+      .timestamp = message->timestamp,
+      .should_republish_bundle = message->should_republish_bundle };
   }
 
   /**
@@ -122,40 +106,16 @@ public:
   [[nodiscard]] auto handle(const core::events::send &cmd) -> std::pair<std::string, std::vector<std::byte>>
   {
     std::vector<uint8_t> plaintext_bytes(cmd.message.begin(), cmd.message.end());
-    auto encrypted_bytes = bridge_->encrypt_message(cmd.peer, plaintext_bytes);
+    const auto event = protocol::event_data::deserialize(bridge_->wrap_message(cmd.peer, plaintext_bytes));
+    if (not event.has_value()) { throw std::runtime_error("Bridge returned a malformed Nostr event"); }
 
-    std::string hex_content;
-    for (const auto &byte : encrypted_bytes) { hex_content += fmt::format("{:02x}", byte); }
-
-    auto signed_event_json = bridge_->create_and_sign_encrypted_message(
-      cmd.peer, hex_content, static_cast<std::uint32_t>(std::time(nullptr)), std::string{ cmake::project_version });
-
-    auto event_json = nlohmann::json::parse(signed_event_json);
-    const std::string event_id = event_json["id"].template get<std::string>();
-
-    nostr::protocol::event_data event_data;
-    event_data.id = event_id;
-    event_data.pubkey = event_json["pubkey"].template get<std::string>();
-    event_data.created_at = event_json["created_at"].template get<std::uint64_t>();
-    event_data.kind = event_json["kind"].template get<nostr::protocol::kind>();
-    event_data.content = event_json["content"].template get<std::string>();
-    event_data.sig = event_json["sig"].template get<std::string>();
-
-    for (const auto &tag : event_json["tags"]) {
-      std::vector<std::string> tag_vec;
-      std::ranges::transform(
-        tag, std::back_inserter(tag_vec), [](const auto &item) { return item.template get<std::string>(); });
-      event_data.tags.push_back(tag_vec);
-    }
-
-    auto protocol_event = nostr::protocol::event::from_event_data(event_data);
-    auto json_str = protocol_event.serialize();
+    const auto json_str = protocol::event::from_event_data(*event).serialize();
 
     std::vector<std::byte> bytes;
     bytes.resize(json_str.size());
     std::ranges::transform(json_str, bytes.begin(), [](char character) { return std::bit_cast<std::byte>(character); });
 
-    return { event_id, bytes };
+    return { event->id, bytes };
   }
 
   /**

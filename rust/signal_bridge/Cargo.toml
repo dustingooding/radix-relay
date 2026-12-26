@@ -11,7 +11,7 @@ workspace = true
 
 [dependencies]
 # lotl - Signal Protocol session management library
-lotl = { git = "https://github.com/dustingooding/lotl.git", rev = "11c032b91dc493070f9e1e2140c1b341c0efd29f", features = ["nostr"] }
+lotl = { git = "https://github.com/dustingooding/lotl.git", rev = "f1335da911901aec6f7d5228d87d069f3201e4dc", features = ["nostr"] }
 
 # Core libsignal dependencies - still needed for types used in bridge code
 libsignal-protocol = { git = "https://github.com/signalapp/libsignal.git", tag = "v0.80.0" }

@@ -15,6 +15,9 @@
 #include <core/events.hpp>
 #include <core/uuid_generator.hpp>
 #include <cstddef>
+#include <cstdint>
+#include <ctime>
+#include <functional>
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <nostr/events.hpp>
@@ -299,10 +302,23 @@ private:
    */
   auto handle(const core::events::subscribe &cmd) -> void
   {
+    subscribe(cmd, []() -> void {});
+  }
+
+  /**
+   * @brief Sends a subscription request to the relay.
+   *
+   * @param cmd Subscribe command with JSON filter
+   * @param on_stored_events_delivered Called once the relay has sent every stored event
+   */
+  auto subscribe(const core::events::subscribe &cmd, std::function<void()> on_stored_events_delivered) -> void
+  {
     boost::asio::co_spawn(
       *io_context_,
       // NOLINTNEXTLINE(cppcoreguidelines-avoid-capturing-lambda-coroutines)
-      [self = this->shared_from_this(), cmd]() -> boost::asio::awaitable<void> {
+      [self = this->shared_from_this(),
+        cmd,
+        on_delivered = std::move(on_stored_events_delivered)]() -> boost::asio::awaitable<void> {
         auto [subscription_id, bytes] = self->handler_.handle(cmd);
 
         core::events::transport::send transport_cmd{ .message_id = core::uuid_generator::generate(),
@@ -312,6 +328,7 @@ private:
         try {
           auto eose = co_await self->tracker_->template async_track<nostr::protocol::eose>(
             subscription_id, self->request_timeout_);
+          on_delivered();
           self->emit_presentation_event(core::events::subscription_established{ eose.subscription_id });
         } catch (const std::exception &e) {
           spdlog::warn("[session_orchestrator] EOSE timeout for subscription: {} - {}", subscription_id, e.what());
@@ -400,7 +417,12 @@ private:
     nostr::protocol::validate_subscription_id(subscription_id);
 
     auto subscription_json = bridge_->create_subscription_for_self(subscription_id, 0);
-    handle(core::events::subscribe{ .subscription_json = subscription_json });
+
+    // Stored events arrive in no useful order, so the next subscription may start later only after
+    // the relay has delivered all of them
+    const auto subscribed_at = static_cast<std::uint64_t>(std::time(nullptr));
+    subscribe(core::events::subscribe{ .subscription_json = subscription_json },
+      [bridge = bridge_, subscribed_at]() -> void { bridge->record_messages_synced(subscribed_at); });
   }
 
   /**
@@ -450,14 +472,8 @@ private:
           auto kind_value = event_data["kind"].get<std::uint32_t>();
 
           switch (static_cast<nostr::protocol::kind>(kind_value)) {
-          case nostr::protocol::kind::encrypted_message: {
-            nostr::events::incoming::encrypted_message evt_inner{ nostr::protocol::event_data{ .id = event_data["id"],
-              .pubkey = event_data["pubkey"],
-              .created_at = event_data["created_at"],
-              .kind = event_data["kind"],
-              .tags = event_data["tags"],
-              .content = event_data["content"],
-              .sig = event_data["sig"] } };
+          case nostr::protocol::kind::gift_wrap: {
+            const nostr::events::incoming::gift_wrap evt_inner{ event_data.dump() };
 
             if (auto result = handler_.handle(evt_inner)) {
               emit_presentation_event(*result);
