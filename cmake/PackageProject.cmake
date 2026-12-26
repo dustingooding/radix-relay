@@ -155,11 +155,10 @@ function(radix_relay_package_project)
   unset(_PackageProject_TARGETS)
 
   # download ForwardArguments
-  FetchContent_Populate (
-    _fargs
-    URL https://github.com/polysquare/cmake-forward-arguments/archive/8c50d1f956172edb34e95efa52a2d5cb1f686ed2.zip)
-
-  FetchContent_GetProperties(_fargs)
+  cpmaddpackage(
+    NAME _fargs
+    URL https://github.com/polysquare/cmake-forward-arguments/archive/8c50d1f956172edb34e95efa52a2d5cb1f686ed2.zip
+    DOWNLOAD_ONLY YES)
 
   include("${_fargs_SOURCE_DIR}/ForwardArguments.cmake")
 
@@ -176,8 +175,10 @@ function(radix_relay_package_project)
     "${_multiValueArgs};DEPENDENCIES;PRIVATE_DEPENDENCIES")
 
   # download ycm
-  FetchContent_Populate(_ycm URL https://github.com/robotology/ycm/archive/refs/tags/v0.13.0.zip)
-  FetchContent_GetProperties(_ycm)
+  cpmaddpackage(
+    NAME _ycm
+    URL https://github.com/robotology/ycm/archive/refs/tags/v0.13.0.zip
+    DOWNLOAD_ONLY YES)
   include("${_ycm_SOURCE_DIR}/modules/InstallBasicPackageFiles.cmake")
 
   install_basic_package_files(${_PackageProject_NAME} "${_FARGS_LIST}")
