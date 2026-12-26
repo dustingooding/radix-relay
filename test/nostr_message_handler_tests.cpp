@@ -1,11 +1,14 @@
+#include "test_doubles/unwrap_message.hpp"
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <filesystem>
 #include <nlohmann/json.hpp>
 #include <nostr/message_handler.hpp>
+#include <platform/time_utils.hpp>
 #include <signal/signal_bridge.hpp>
+#include <tuple>
 
-TEST_CASE("message_handler handles incoming encrypted_message", "[message_handler]")
+TEST_CASE("message_handler handles incoming gift_wrap", "[message_handler]")
 {
   const std::string alice_path = "/tmp/nostr_handler_pure_alice.db";
   const std::string bob_path = "/tmp/nostr_handler_pure_bob.db";
@@ -20,7 +23,7 @@ TEST_CASE("message_handler handles incoming encrypted_message", "[message_handle
     auto alice_bundle_info = alice_bridge->generate_prekey_bundle_announcement("test-0.1.0");
     auto alice_event_json = nlohmann::json::parse(alice_bundle_info.announcement_json);
     const std::string alice_bundle_base64 = alice_event_json["content"].get<std::string>();
-    auto alice_rdx = bob_bridge->add_contact_and_establish_session_from_base64(alice_bundle_base64, "alice");
+    std::ignore = bob_bridge->add_contact_and_establish_session_from_base64(alice_bundle_base64, "alice");
 
     auto bob_bundle_info = bob_bridge->generate_prekey_bundle_announcement("test-0.1.0");
     auto bob_event_json = nlohmann::json::parse(bob_bundle_info.announcement_json);
@@ -29,38 +32,19 @@ TEST_CASE("message_handler handles incoming encrypted_message", "[message_handle
 
     const std::string plaintext = "Hello Bob!";
     const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
-    auto encrypted_bytes = alice_bridge->encrypt_message(bob_rdx, message_bytes);
-
-    std::string hex_content;
-    for (const auto &byte : encrypted_bytes) { hex_content += fmt::format("{:02x}", byte); }
-
-    auto alice_contact = bob_bridge->lookup_contact(alice_rdx);
-    const std::string alice_nostr_pubkey = alice_contact.nostr_pubkey;
-
-    auto bob_contact = alice_bridge->lookup_contact(bob_rdx);
-    const std::string bob_nostr_pubkey = bob_contact.nostr_pubkey;
-
-    constexpr std::uint64_t test_timestamp = 1234567890;
-    radix_relay::nostr::protocol::event_data event_data;
-    event_data.id = "test_event_id";
-    event_data.pubkey = alice_nostr_pubkey;
-    event_data.created_at = test_timestamp;
-    event_data.kind = radix_relay::nostr::protocol::kind::encrypted_message;
-    event_data.content = hex_content;
-    event_data.sig = "signature";
-    event_data.tags.push_back({ "p", bob_nostr_pubkey });
-
-    const radix_relay::nostr::events::incoming::encrypted_message event{ event_data };
+    const auto before_sending = radix_relay::platform::current_timestamp_ms();
+    const radix_relay::nostr::events::incoming::gift_wrap event{ alice_bridge->wrap_message(bob_rdx, message_bytes) };
 
     radix_relay::nostr::message_handler<radix_relay::signal::bridge> handler(bob_bridge);
     auto result = handler.handle(event);
 
     REQUIRE(result.has_value());
     if (result.has_value()) {
-      CHECK(result->sender_rdx == alice_rdx);
+      CHECK(result->sender_rdx == alice_bridge->get_node_fingerprint());
       CHECK(result->sender_alias == "alice");
       CHECK(result->content == plaintext);
-      CHECK(result->timestamp == test_timestamp);
+      CHECK(result->timestamp >= before_sending);
+      CHECK(result->timestamp <= radix_relay::platform::current_timestamp_ms());
     }
   }
 
@@ -93,7 +77,7 @@ TEST_CASE("message_handler handles incoming bundle_announcement without establis
     event_data.id = "bundle_event_id";
     event_data.sig = "bundle_signature";
     event_data.tags.push_back({ "d", "radix_prekey_bundle_v1" });
-    event_data.tags.push_back({ "radix_version", "0.5.0" });
+    event_data.tags.push_back({ "radix_version", "0.6.0" });
 
     const radix_relay::nostr::events::incoming::bundle_announcement event{ event_data };
 
@@ -124,11 +108,11 @@ TEST_CASE("message_handler filters old version bundle announcements", "[message_
   {
     auto alice_bridge = std::make_shared<radix_relay::signal::bridge>(alice_path);
 
-    auto alice_bundle_info = alice_bridge->generate_prekey_bundle_announcement("0.5.0");
+    auto alice_bundle_info = alice_bridge->generate_prekey_bundle_announcement("0.6.0");
     auto alice_event_json = nlohmann::json::parse(alice_bundle_info.announcement_json);
     const std::string alice_bundle_base64 = alice_event_json["content"].get<std::string>();
 
-    SECTION("rejects bundle announcements with version < 0.5.0")
+    SECTION("rejects bundle announcements with version < 0.6.0")
     {
       radix_relay::nostr::protocol::event_data event_data;
       event_data.pubkey = "old_client_pubkey";
@@ -138,7 +122,7 @@ TEST_CASE("message_handler filters old version bundle announcements", "[message_
       event_data.id = "old_bundle_event_id";
       event_data.sig = "old_bundle_signature";
       event_data.tags.push_back({ "d", "radix_prekey_bundle_v1" });
-      event_data.tags.push_back({ "radix_version", "0.4.9" });
+      event_data.tags.push_back({ "radix_version", "0.5.9" });
 
       const radix_relay::nostr::events::incoming::bundle_announcement event{ event_data };
       const radix_relay::nostr::message_handler<radix_relay::signal::bridge> handler(alice_bridge);
@@ -147,7 +131,7 @@ TEST_CASE("message_handler filters old version bundle announcements", "[message_
       CHECK_FALSE(result.has_value());
     }
 
-    SECTION("accepts bundle announcements with version >= 0.5.0")
+    SECTION("accepts bundle announcements with version >= 0.6.0")
     {
       radix_relay::nostr::protocol::event_data event_data;
       event_data.pubkey = "new_client_pubkey";
@@ -157,7 +141,7 @@ TEST_CASE("message_handler filters old version bundle announcements", "[message_
       event_data.id = "new_bundle_event_id";
       event_data.sig = "new_bundle_signature";
       event_data.tags.push_back({ "d", "radix_prekey_bundle_v1" });
-      event_data.tags.push_back({ "radix_version", "0.5.0" });
+      event_data.tags.push_back({ "radix_version", "0.6.0" });
 
       const radix_relay::nostr::events::incoming::bundle_announcement event{ event_data };
       const radix_relay::nostr::message_handler<radix_relay::signal::bridge> handler(alice_bridge);
@@ -230,18 +214,12 @@ TEST_CASE("message_handler handles send command", "[message_handler]")
     REQUIRE(parsed.size() == 2);
     CHECK(parsed[0] == "EVENT");
     CHECK(parsed[1].contains("kind"));
-    CHECK(parsed[1]["kind"] == 40001);
+    CHECK(parsed[1]["kind"] == 1059);
     CHECK(parsed[1].contains("content"));
     CHECK_FALSE(parsed[1]["content"].get<std::string>().empty());
     CHECK(parsed[1].contains("tags"));
 
-    const auto &tags = parsed[1]["tags"];
-    const bool found_p_tag =
-      std::ranges::any_of(tags, [](const auto &tag) -> auto { return tag.size() >= 2 and tag[0] == "p"; });
-    const bool found_version_tag =
-      std::ranges::any_of(tags, [](const auto &tag) -> auto { return tag.size() >= 2 and tag[0] == "radix_version"; });
-    CHECK(found_p_tag);
-    CHECK(found_version_tag);
+    CHECK(parsed[1]["tags"] == nlohmann::json::array({ nlohmann::json::array({ "p", bob_event_json["pubkey"] }) }));
   }
 
   std::filesystem::remove(alice_path);
@@ -350,7 +328,7 @@ TEST_CASE("message_handler filters bundle announcements by version", "[message_h
     auto bridge = std::make_shared<radix_relay::signal::bridge>(test_path);
     const radix_relay::nostr::message_handler<radix_relay::signal::bridge> handler(bridge);
 
-    SECTION("ignores bundles with version < 0.4.0")
+    SECTION("ignores bundles with version < 0.6.0")
     {
       constexpr std::uint64_t test_timestamp = 1234567890;
       radix_relay::nostr::protocol::event_data event_data;
@@ -361,7 +339,7 @@ TEST_CASE("message_handler filters bundle announcements by version", "[message_h
       event_data.id = "test_event_id";
       event_data.sig = "test_signature";
       event_data.tags.push_back({ "d", "radix_prekey_bundle_v1" });
-      event_data.tags.push_back({ "radix_version", "0.4.0" });
+      event_data.tags.push_back({ "radix_version", "0.5.0" });
 
       const radix_relay::nostr::events::incoming::bundle_announcement event{ event_data };
       auto result = handler.handle(event);
@@ -369,9 +347,9 @@ TEST_CASE("message_handler filters bundle announcements by version", "[message_h
       CHECK_FALSE(result.has_value());
     }
 
-    SECTION("accepts bundles with version == 0.5.0")
+    SECTION("accepts bundles with version == 0.6.0")
     {
-      auto bundle_json_info = bridge->generate_prekey_bundle_announcement("0.5.0");
+      auto bundle_json_info = bridge->generate_prekey_bundle_announcement("0.6.0");
       auto event_json = nlohmann::json::parse(bundle_json_info.announcement_json);
 
       radix_relay::nostr::protocol::event_data event_data;
@@ -395,9 +373,9 @@ TEST_CASE("message_handler filters bundle announcements by version", "[message_h
       REQUIRE(result.has_value());
     }
 
-    SECTION("accepts bundles with version > 0.5.0")
+    SECTION("accepts bundles with version > 0.6.0")
     {
-      auto bundle_json_info = bridge->generate_prekey_bundle_announcement("0.6.0");
+      auto bundle_json_info = bridge->generate_prekey_bundle_announcement("0.7.0");
       auto event_json = nlohmann::json::parse(bundle_json_info.announcement_json);
 
       radix_relay::nostr::protocol::event_data event_data;
@@ -463,7 +441,7 @@ TEST_CASE("message_handler filters bundle announcements by content", "[message_h
       event_data.id = "test_event_id";
       event_data.sig = "test_signature";
       event_data.tags.push_back({ "d", "radix_prekey_bundle_v1" });
-      event_data.tags.push_back({ "radix_version", "0.5.0" });
+      event_data.tags.push_back({ "radix_version", "0.6.0" });
 
       const radix_relay::nostr::events::incoming::bundle_announcement event{ event_data };
       auto result = handler.handle(event);
@@ -479,7 +457,7 @@ TEST_CASE("message_handler filters bundle announcements by content", "[message_h
 
     SECTION("accepts bundles with non-empty content")
     {
-      auto bundle_json_info = bridge->generate_prekey_bundle_announcement("0.5.0");
+      auto bundle_json_info = bridge->generate_prekey_bundle_announcement("0.6.0");
       auto event_json = nlohmann::json::parse(bundle_json_info.announcement_json);
 
       radix_relay::nostr::protocol::event_data event_data;
@@ -527,7 +505,7 @@ TEST_CASE("message_handler returns should_republish_bundle flag in message_recei
     auto alice_bundle_info = alice_bridge->generate_prekey_bundle_announcement("test-0.1.0");
     auto alice_event_json = nlohmann::json::parse(alice_bundle_info.announcement_json);
     const std::string alice_bundle_base64 = alice_event_json["content"].get<std::string>();
-    auto alice_rdx = bob_bridge->add_contact_and_establish_session_from_base64(alice_bundle_base64, "alice");
+    std::ignore = bob_bridge->add_contact_and_establish_session_from_base64(alice_bundle_base64, "alice");
 
     auto bob_bundle_info = bob_bridge->generate_prekey_bundle_announcement("test-0.1.0");
     auto bob_event_json = nlohmann::json::parse(bob_bundle_info.announcement_json);
@@ -536,38 +514,19 @@ TEST_CASE("message_handler returns should_republish_bundle flag in message_recei
 
     const std::string plaintext = "Hello Bob! This should consume your pre-key.";
     const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
-    auto encrypted_bytes = alice_bridge->encrypt_message(bob_rdx, message_bytes);
-
-    std::string hex_content;
-    for (const auto &byte : encrypted_bytes) { hex_content += fmt::format("{:02x}", byte); }
-
-    auto alice_contact = bob_bridge->lookup_contact(alice_rdx);
-    const std::string alice_nostr_pubkey = alice_contact.nostr_pubkey;
-
-    auto bob_contact = alice_bridge->lookup_contact(bob_rdx);
-    const std::string bob_nostr_pubkey = bob_contact.nostr_pubkey;
-
-    constexpr std::uint64_t test_timestamp = 1234567890;
-    radix_relay::nostr::protocol::event_data event_data;
-    event_data.id = "test_event_id";
-    event_data.pubkey = alice_nostr_pubkey;
-    event_data.created_at = test_timestamp;
-    event_data.kind = radix_relay::nostr::protocol::kind::encrypted_message;
-    event_data.content = hex_content;
-    event_data.sig = "signature";
-    event_data.tags.push_back({ "p", bob_nostr_pubkey });
-
-    const radix_relay::nostr::events::incoming::encrypted_message event{ event_data };
+    const auto before_sending = radix_relay::platform::current_timestamp_ms();
+    const radix_relay::nostr::events::incoming::gift_wrap event{ alice_bridge->wrap_message(bob_rdx, message_bytes) };
 
     radix_relay::nostr::message_handler<radix_relay::signal::bridge> handler(bob_bridge);
     auto result = handler.handle(event);
 
     REQUIRE(result.has_value());
     if (result.has_value()) {
-      CHECK(result->sender_rdx == alice_rdx);
+      CHECK(result->sender_rdx == alice_bridge->get_node_fingerprint());
       CHECK(result->sender_alias == "alice");
       CHECK(result->content == plaintext);
-      CHECK(result->timestamp == test_timestamp);
+      CHECK(result->timestamp >= before_sending);
+      CHECK(result->timestamp <= radix_relay::platform::current_timestamp_ms());
       CHECK(result->should_republish_bundle);
     }
   }
@@ -576,7 +535,7 @@ TEST_CASE("message_handler returns should_republish_bundle flag in message_recei
   std::filesystem::remove(bob_path);
 }
 
-TEST_CASE("message_handler handles encrypted_message from unknown sender", "[message_handler][x3dh][unknown-sender]")
+TEST_CASE("message_handler handles gift_wrap from unknown sender", "[message_handler][x3dh][unknown-sender]")
 {
   const std::string alice_path = "/tmp/nostr_handler_unknown_alice.db";
   const std::string bob_path = "/tmp/nostr_handler_unknown_bob.db";
@@ -596,20 +555,12 @@ TEST_CASE("message_handler handles encrypted_message from unknown sender", "[mes
     // Bob gets Alice's bundle and establishes session
     auto alice_rdx = bob_bridge->add_contact_and_establish_session_from_base64(alice_bundle_base64, "Alice");
 
-    // Bob gets Alice's Nostr pubkey for the event
-    auto alice_contact = bob_bridge->lookup_contact(alice_rdx);
-    const std::string alice_nostr_pubkey = alice_contact.nostr_pubkey;
-
     // Bob encrypts a message to Alice
     const std::string plaintext = "Hello Alice! I'm Bob from the future.";
     const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
-    auto encrypted_bytes = bob_bridge->encrypt_message(alice_rdx, message_bytes);
+    const auto before_sending = radix_relay::platform::current_timestamp_ms();
+    const radix_relay::nostr::events::incoming::gift_wrap event{ bob_bridge->wrap_message(alice_rdx, message_bytes) };
 
-    // Convert to hex for Nostr event
-    std::string hex_content;
-    for (const auto &byte : encrypted_bytes) { hex_content += fmt::format("{:02x}", byte); }
-
-    // Get Bob's Nostr pubkey (this will be in the event)
     auto bob_bundle_info = bob_bridge->generate_prekey_bundle_announcement("test-0.1.0");
     auto bob_event_json = nlohmann::json::parse(bob_bundle_info.announcement_json);
 
@@ -620,19 +571,6 @@ TEST_CASE("message_handler handles encrypted_message from unknown sender", "[mes
     auto alice_contacts_before = alice_bridge->list_contacts();
     auto contacts_before_count = alice_contacts_before.size();
 
-    // Create the Nostr event as if it came from Bob
-    constexpr std::uint64_t test_timestamp = 1234567890;
-    radix_relay::nostr::protocol::event_data event_data;
-    event_data.id = "test_event_id";
-    event_data.pubkey = bob_nostr_pubkey;// Bob's Nostr pubkey
-    event_data.created_at = test_timestamp;
-    event_data.kind = radix_relay::nostr::protocol::kind::encrypted_message;
-    event_data.content = hex_content;
-    event_data.sig = "signature";
-    event_data.tags.push_back({ "p", alice_nostr_pubkey });
-
-    const radix_relay::nostr::events::incoming::encrypted_message event{ event_data };
-
     // Alice handles the message from unknown sender Bob
     radix_relay::nostr::message_handler<radix_relay::signal::bridge> handler(alice_bridge);
     auto result = handler.handle(event);
@@ -641,7 +579,8 @@ TEST_CASE("message_handler handles encrypted_message from unknown sender", "[mes
     REQUIRE(result.has_value());
     if (result.has_value()) {
       CHECK(result->content == plaintext);
-      CHECK(result->timestamp == test_timestamp);
+      CHECK(result->timestamp >= before_sending);
+      CHECK(result->timestamp <= radix_relay::platform::current_timestamp_ms());
       CHECK(result->should_republish_bundle);// Pre-key was consumed
 
       // Assert: Bob is now in Alice's contacts
@@ -660,11 +599,11 @@ TEST_CASE("message_handler handles encrypted_message from unknown sender", "[mes
       // Assert: Alice can now send a reply to Bob
       const std::string response = "Hi Bob! Nice to hear from you.";
       const std::vector<uint8_t> response_bytes(response.begin(), response.end());
-      auto response_encrypted = alice_bridge->encrypt_message(bob_contact.rdx_fingerprint, response_bytes);
+      auto response_encrypted = alice_bridge->wrap_message(bob_contact.rdx_fingerprint, response_bytes);
       CHECK(!response_encrypted.empty());
 
       // Bob can decrypt Alice's response
-      auto bob_result = bob_bridge->decrypt_message(alice_nostr_pubkey, response_encrypted);
+      auto bob_result = radix_relay_test::unwrap_message(*bob_bridge, response_encrypted);
       std::string bob_decrypted(bob_result.plaintext.begin(), bob_result.plaintext.end());
       CHECK(bob_decrypted == response);
     }

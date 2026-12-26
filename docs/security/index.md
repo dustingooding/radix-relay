@@ -10,7 +10,7 @@ Radix Relay is designed to protect against:
 
 - **Passive Surveillance**: All messages encrypted end-to-end
 - **Active Attacks**: Authenticated encryption prevents tampering
-- **Metadata Analysis**: Nostr provides some metadata protection
+- **Metadata Analysis**: Relays see who receives a Nostr message, but not who sent it
 - **Key Compromise**: Forward and future secrecy limits damage
 
 ### Out of Scope

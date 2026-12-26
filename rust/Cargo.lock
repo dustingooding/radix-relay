@@ -1835,8 +1835,8 @@ checksum = "34080505efa8e45a4b816c349525ebe327ceaa8559756f0356cba97ef3bf7432"
 
 [[package]]
 name = "lotl"
-version = "0.2.0"
-source = "git+https://github.com/dustingooding/lotl.git?rev=11c032b91dc493070f9e1e2140c1b341c0efd29f#11c032b91dc493070f9e1e2140c1b341c0efd29f"
+version = "0.3.0"
+source = "git+https://github.com/dustingooding/lotl.git?rev=f1335da911901aec6f7d5228d87d069f3201e4dc#f1335da911901aec6f7d5228d87d069f3201e4dc"
 dependencies = [
  "async-trait",
  "base64",
@@ -2972,7 +2972,7 @@ dependencies = [
 
 [[package]]
 name = "signal_bridge"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "base64",
  "cxx",

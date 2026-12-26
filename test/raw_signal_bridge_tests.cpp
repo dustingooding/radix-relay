@@ -105,12 +105,14 @@ TEST_CASE("SignalBridge CXX Integration", "[signal][cxx]")
       std::string plaintext = "Hello Bob! This is Alice using SignalBridge from C++.";
       std::vector<uint8_t> plaintext_bytes(plaintext.begin(), plaintext.end());
 
-      auto ciphertext =
-        radix_relay::encrypt_message(*alice, bob_rdx.c_str(), rust::Slice<const uint8_t>{ plaintext_bytes });
-      CHECK(not ciphertext.empty());
-      CHECK(ciphertext.size() > plaintext_bytes.size());
+      auto event_json =
+        radix_relay::wrap_message(*alice, bob_rdx.c_str(), rust::Slice<const uint8_t>{ plaintext_bytes });
+      CHECK(not event_json.empty());
+      CHECK(std::string(event_json).find(plaintext) == std::string::npos);
 
-      auto result = radix_relay::decrypt_message(*bob, alice_rdx.c_str(), rust::Slice<const uint8_t>{ ciphertext });
+      auto result = radix_relay::unwrap_message(*bob, event_json.c_str());
+      CHECK(result.has_message);
+      CHECK(result.sender_rdx == alice_rdx);
       CHECK(not result.plaintext.empty());
       CHECK(result.plaintext.size() == plaintext_bytes.size());
 
@@ -339,9 +341,9 @@ TEST_CASE("SignalBridge Bundle Announcement", "[signal][bundle][nostr][cxx]")
       // Verify Alice can encrypt to Bob
       std::string plaintext = "Hello Bob!";
       std::vector<uint8_t> plaintext_bytes(plaintext.begin(), plaintext.end());
-      auto ciphertext =
-        radix_relay::encrypt_message(*alice, bob_rdx.c_str(), rust::Slice<const uint8_t>{ plaintext_bytes });
-      CHECK(not ciphertext.empty());
+      auto event_json =
+        radix_relay::wrap_message(*alice, bob_rdx.c_str(), rust::Slice<const uint8_t>{ plaintext_bytes });
+      CHECK(not event_json.empty());
     }
 
     std::filesystem::remove(alice_db);

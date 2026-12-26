@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <concepts/signal_bridge.hpp>
 #include <core/contact_info.hpp>
+#include <optional>
 #include <signal_types/signal_types.hpp>
 #include <stdexcept>
 #include <string>
@@ -15,7 +16,7 @@ struct test_double_signal_bridge
   mutable std::vector<std::string> called_methods;
   std::string fingerprint_to_return = "RDX:test_fingerprint";
   mutable std::vector<radix_relay::core::contact_info> contacts_to_return;
-  mutable std::uint64_t last_message_timestamp = 0;
+  mutable std::uint64_t messages_synced_at = 0;
 
   auto get_node_fingerprint() const -> std::string
   {
@@ -43,20 +44,16 @@ struct test_double_signal_bridge
 
   auto clear_calls() -> void { called_methods.clear(); }
 
-  auto encrypt_message(const std::string & /*rdx*/, const std::vector<uint8_t> &bytes) const -> std::vector<uint8_t>
+  auto wrap_message(const std::string & /*rdx*/, const std::vector<uint8_t> & /*bytes*/) const -> std::string
   {
-    called_methods.push_back("encrypt_message");
-    return bytes;
+    called_methods.push_back("wrap_message");
+    return R"({"id":"test_id","pubkey":"throwaway","created_at":1,"kind":1059,"tags":[],"content":"","sig":""})";
   }
 
-  auto decrypt_message(const std::string & /*rdx*/, const std::vector<uint8_t> &bytes) const
-    -> radix_relay::signal::decryption_result
+  auto unwrap_message(const std::string & /*event_json*/) const -> std::optional<radix_relay::signal::received_message>
   {
-    called_methods.push_back("decrypt_message");
-    return {
-      .plaintext = bytes,
-      .should_republish_bundle = false,
-    };
+    called_methods.push_back("unwrap_message");
+    return std::nullopt;
   }
 
   auto add_contact_and_establish_session_from_base64(const std::string & /*bundle*/,
@@ -120,15 +117,6 @@ struct test_double_signal_bridge
     };
   }
 
-  auto create_and_sign_encrypted_message(const std::string & /*rdx*/,
-    const std::string & /*content*/,
-    uint32_t /*timestamp*/,
-    const std::string & /*version*/) const -> std::string
-  {
-    called_methods.push_back("create_and_sign_encrypted_message");
-    return "{}";
-  }
-
   auto sign_nostr_event(const std::string & /*event_json*/) const -> std::string
   {
     called_methods.push_back("sign_nostr_event");
@@ -139,18 +127,18 @@ struct test_double_signal_bridge
     -> std::string
   {
     called_methods.push_back("create_subscription_for_self");
-    const auto timestamp_to_use = since_timestamp > 0 ? since_timestamp : last_message_timestamp;
+    const auto timestamp_to_use = since_timestamp > 0 ? since_timestamp : messages_synced_at;
     if (timestamp_to_use > 0) {
-      return R"(["REQ",")" + subscription_id + R"(",{"kinds":[40001],"#p":["test_pubkey"],"since":)"
+      return R"(["REQ",")" + subscription_id + R"(",{"kinds":[1059],"#p":["test_pubkey"],"since":)"
              + std::to_string(timestamp_to_use) + R"(}])";
     }
-    return R"(["REQ",")" + subscription_id + R"(",{"kinds":[40001],"#p":["test_pubkey"]}])";
+    return R"(["REQ",")" + subscription_id + R"(",{"kinds":[1059],"#p":["test_pubkey"]}])";
   }
 
-  auto update_last_message_timestamp(std::uint64_t timestamp) const -> void
+  auto record_messages_synced(std::uint64_t timestamp) const -> void
   {
-    called_methods.push_back("update_last_message_timestamp");
-    last_message_timestamp = timestamp;
+    called_methods.push_back("record_messages_synced");
+    messages_synced_at = timestamp;
   }
 
   auto perform_key_maintenance() const -> radix_relay::signal::key_maintenance_result
