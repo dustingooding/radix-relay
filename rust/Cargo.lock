@@ -1836,7 +1836,7 @@ checksum = "34080505efa8e45a4b816c349525ebe327ceaa8559756f0356cba97ef3bf7432"
 [[package]]
 name = "lotl"
 version = "0.2.0"
-source = "git+https://github.com/dustingooding/lotl.git?rev=4fc19e07c3f934fadf4ae4e8b8cd13f5179c5b7f#4fc19e07c3f934fadf4ae4e8b8cd13f5179c5b7f"
+source = "git+https://github.com/dustingooding/lotl.git?rev=11c032b91dc493070f9e1e2140c1b341c0efd29f#11c032b91dc493070f9e1e2140c1b341c0efd29f"
 dependencies = [
  "async-trait",
  "base64",
