@@ -115,19 +115,6 @@ auto event_data::create_bundle_announcement(const std::string &sender_pubkey,
     .sig = "" };
 }
 
-auto event_data::create_encrypted_message(std::uint64_t timestamp,
-  const std::string &recipient_pubkey,
-  const std::string &encrypted_payload) -> event_data
-{
-  return { .id = "",
-    .pubkey = "",
-    .created_at = timestamp,
-    .kind = kind::encrypted_message,
-    .tags = { { "p", recipient_pubkey }, { "radix_version", std::string{ radix_relay::cmake::project_version } } },
-    .content = encrypted_payload,
-    .sig = "" };
-}
-
 auto event_data::create_session_request(const std::string &sender_pubkey,
   std::uint64_t timestamp,
   const std::string &recipient_pubkey,
@@ -145,7 +132,6 @@ auto event_data::create_session_request(const std::string &sender_pubkey,
 auto event_data::is_radix_message() const -> bool
 {
   switch (kind) {
-  case kind::encrypted_message:
   case kind::identity_announcement:
   case kind::session_request:
   case kind::node_status:
@@ -157,6 +143,7 @@ auto event_data::is_radix_message() const -> bool
   case kind::contact_list:
   case kind::encrypted_dm:
   case kind::reaction:
+  case kind::gift_wrap:
   case kind::parameterized_replaceable_start:
     return false;
   }
@@ -173,7 +160,7 @@ auto event_data::get_kind() const -> std::optional<enum kind>
   case kind::encrypted_dm:
   case kind::reaction:
   case kind::bundle_announcement:
-  case kind::encrypted_message:
+  case kind::gift_wrap:
   case kind::identity_announcement:
   case kind::session_request:
   case kind::node_status:

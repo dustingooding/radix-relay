@@ -160,7 +160,7 @@ mod tests {
             .add_contact_and_establish_session(&bundle, Some("bob"))
             .await
             .unwrap();
-        bridge.encrypt_message(&fingerprint, b"hi").await.unwrap();
+        bridge.wrap_message(&fingerprint, b"hi").await.unwrap();
         drop(bridge);
 
         let reopened = SignalBridge::new(&path).await.unwrap();

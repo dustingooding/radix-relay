@@ -28,19 +28,22 @@ auto bridge::list_contacts() const -> std::vector<core::contact_info>
   return result;
 }
 
-auto bridge::encrypt_message(const std::string &rdx, const std::vector<uint8_t> &bytes) const -> std::vector<uint8_t>
+auto bridge::wrap_message(const std::string &rdx, const std::vector<uint8_t> &bytes) const -> std::string
 {
-  auto encrypted =
-    radix_relay::encrypt_message(*bridge_, rdx.c_str(), rust::Slice<const uint8_t>{ bytes.data(), bytes.size() });
-  return { encrypted.begin(), encrypted.end() };
+  auto event_json =
+    radix_relay::wrap_message(*bridge_, rdx.c_str(), rust::Slice<const uint8_t>{ bytes.data(), bytes.size() });
+  return std::string(event_json);
 }
 
-auto bridge::decrypt_message(const std::string &rdx, const std::vector<uint8_t> &bytes) const -> decryption_result
+auto bridge::unwrap_message(const std::string &event_json) const -> std::optional<received_message>
 {
-  auto result =
-    radix_relay::decrypt_message(*bridge_, rdx.c_str(), rust::Slice<const uint8_t>{ bytes.data(), bytes.size() });
-  return {
+  auto result = radix_relay::unwrap_message(*bridge_, event_json.c_str());
+  if (not result.has_message) { return std::nullopt; }
+
+  return received_message{
+    .sender_rdx = std::string(result.sender_rdx),
     .plaintext = { result.plaintext.begin(), result.plaintext.end() },
+    .timestamp = result.timestamp,
     .should_republish_bundle = result.should_republish_bundle,
   };
 }
@@ -80,16 +83,6 @@ auto bridge::assign_contact_alias(const std::string &rdx, const std::string &ali
   radix_relay::assign_contact_alias(*bridge_, rdx.c_str(), alias.c_str());
 }
 
-auto bridge::create_and_sign_encrypted_message(const std::string &rdx,
-  const std::string &content,
-  uint32_t timestamp,
-  const std::string &version) const -> std::string
-{
-  auto signed_event =
-    radix_relay::create_and_sign_encrypted_message(*bridge_, rdx.c_str(), content.c_str(), timestamp, version.c_str());
-  return std::string(signed_event);
-}
-
 auto bridge::lookup_contact(const std::string &alias) const -> core::contact_info
 {
   auto rust_contact = radix_relay::lookup_contact(*bridge_, alias.c_str());
@@ -115,9 +108,9 @@ auto bridge::create_subscription_for_self(const std::string &subscription_id, st
   return std::string(subscription_json);
 }
 
-auto bridge::update_last_message_timestamp(std::uint64_t timestamp) const -> void
+auto bridge::record_messages_synced(std::uint64_t timestamp) const -> void
 {
-  radix_relay::update_last_message_timestamp(*bridge_, timestamp);
+  radix_relay::record_messages_synced(*bridge_, timestamp);
 }
 
 auto bridge::perform_key_maintenance() const -> signal::key_maintenance_result

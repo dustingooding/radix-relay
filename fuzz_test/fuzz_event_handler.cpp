@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <signal_types/signal_types.hpp>
 #include <string>
 #include <vector>
@@ -28,15 +29,14 @@ struct noop_bridge
     };
   }
 
-  static auto encrypt_message(const std::string & /*rdx*/, const std::vector<uint8_t> &bytes) -> std::vector<uint8_t>
+  static auto wrap_message(const std::string & /*rdx*/, const std::vector<uint8_t> & /*bytes*/) -> std::string
   {
-    return bytes;
+    return "{}";
   }
 
-  static auto decrypt_message(const std::string & /*rdx*/, const std::vector<uint8_t> &bytes)
-    -> radix_relay::signal::decryption_result
+  static auto unwrap_message(const std::string & /*event_json*/) -> std::optional<radix_relay::signal::received_message>
   {
-    return { .plaintext = bytes, .should_republish_bundle = false };
+    return std::nullopt;
   }
 
   static auto add_contact_and_establish_session_from_base64(const std::string & /*bundle*/,
@@ -56,14 +56,6 @@ struct noop_bridge
 
   static auto assign_contact_alias(const std::string & /*rdx*/, const std::string & /*alias*/) -> void {}
 
-  static auto create_and_sign_encrypted_message(const std::string & /*rdx*/,
-    const std::string & /*content*/,
-    uint32_t /*timestamp*/,
-    const std::string & /*version*/) -> std::string
-  {
-    return "{}";
-  }
-
   static auto sign_nostr_event(const std::string & /*event*/) -> std::string { return "{}"; }
 
   static auto create_subscription_for_self(const std::string &sub_id, std::uint64_t /*since*/ = 0) -> std::string
@@ -71,7 +63,7 @@ struct noop_bridge
     return R"(["REQ",")" + sub_id + R"(",{}])";
   }
 
-  static auto update_last_message_timestamp(std::uint64_t /*timestamp*/) -> void {}
+  static auto record_messages_synced(std::uint64_t /*timestamp*/) -> void {}
 
   static auto perform_key_maintenance() -> radix_relay::signal::key_maintenance_result
   {

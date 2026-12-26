@@ -4,6 +4,7 @@
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
 #include <core/events.hpp>
+#include <ctime>
 #include <filesystem>
 #include <memory>
 #include <nlohmann/json.hpp>
@@ -366,20 +367,7 @@ TEST_CASE("Queue-based session_orchestrator Alice encrypts and Bob decrypts end-
   const std::string plaintext = "Hello Bob via queues!";
   const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
 
-  auto encrypted_bytes = fixture.alice_bridge->encrypt_message(fixture.bob_rdx, message_bytes);
-
-  std::string hex_content;
-  for (const auto &byte : encrypted_bytes) { hex_content += std::format("{:02x}", byte); }
-
-  constexpr std::uint64_t test_timestamp = 1234567890;
-  constexpr std::uint32_t encrypted_message_kind = 40001;
-  const nlohmann::json event_json = { { "id", "test_event_id_queue_e2e" },
-    { "pubkey", fixture.alice_rdx },
-    { "created_at", test_timestamp },
-    { "kind", encrypted_message_kind },
-    { "content", hex_content },
-    { "sig", "signature" },
-    { "tags", nlohmann::json::array({ nlohmann::json::array({ "p", fixture.alice_rdx }) }) } };
+  const auto event_json = nlohmann::json::parse(fixture.alice_bridge->wrap_message(fixture.bob_rdx, message_bytes));
 
   const std::string nostr_message_json = nlohmann::json::array({ "EVENT", "sub_id_queue", event_json }).dump();
 
@@ -476,7 +464,7 @@ TEST_CASE("session_orchestrator handles subscribe_messages command", "[session_o
     CHECK(subscription_id.length() <= 64);
 
     CHECK(parsed[2].contains("kinds"));
-    CHECK(parsed[2]["kinds"][0] == 40001);
+    CHECK(parsed[2]["kinds"][0] == 1059);
     CHECK(parsed[2].contains("#p"));
   }
 }
@@ -883,20 +871,7 @@ TEST_CASE("session_orchestrator ignores duplicate encrypted messages", "[session
   const std::string plaintext = "Test message";
   const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
 
-  auto encrypted_bytes = fixture.alice_bridge->encrypt_message(fixture.bob_rdx, message_bytes);
-
-  std::string hex_content;
-  for (const auto &byte : encrypted_bytes) { hex_content += std::format("{:02x}", byte); }
-
-  constexpr std::uint64_t test_timestamp = 1234567890;
-  constexpr std::uint32_t encrypted_message_kind = 40001;
-  const nlohmann::json event_json = { { "id", "duplicate_test_event_id" },
-    { "pubkey", fixture.alice_rdx },
-    { "created_at", test_timestamp },
-    { "kind", encrypted_message_kind },
-    { "content", hex_content },
-    { "sig", "signature" },
-    { "tags", nlohmann::json::array({ nlohmann::json::array({ "p", fixture.alice_rdx }) }) } };
+  const auto event_json = nlohmann::json::parse(fixture.alice_bridge->wrap_message(fixture.bob_rdx, message_bytes));
 
   const std::string nostr_message_json = nlohmann::json::array({ "EVENT", "sub_id", event_json }).dump();
 
@@ -950,7 +925,7 @@ TEST_CASE("session_orchestrator includes since filter when subscribing to messag
 
   constexpr std::uint64_t test_timestamp = 1700000000;
 
-  fixture.bridge->update_last_message_timestamp(test_timestamp);
+  fixture.bridge->record_messages_synced(test_timestamp);
 
   fixture.in_queue->push(events::subscribe_messages{});
   boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
@@ -976,80 +951,47 @@ TEST_CASE("session_orchestrator includes since filter when subscribing to messag
   }
 }
 
-TEST_CASE("encrypted message event structure contains correct sender and recipient information",
-  "[session_orchestrator][messages][structure]")
+TEST_CASE("session_orchestrator records a message sync only after the relay delivers all stored events",
+  "[session_orchestrator][subscribe][since]")
 {
-  const two_bridge_fixture fixture{ (std::filesystem::temp_directory_path() / "test_msg_structure_alice.db").string(),
-    (std::filesystem::temp_directory_path() / "test_msg_structure_bob.db").string() };
+  const test_double_fixture_t fixture;
+  const auto run = [&fixture]() -> void {
+    fixture.io_context->restart();
+    fixture.io_context->poll();
+  };
 
-  const std::string plaintext = "Test message structure";
-  const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
+  const auto before = static_cast<std::uint64_t>(std::time(nullptr));
+  fixture.in_queue->push(events::subscribe_messages{});
+  boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
+  run();
 
-  auto encrypted_bytes = fixture.alice_bridge->encrypt_message(fixture.bob_rdx, message_bytes);
+  CHECK_FALSE(fixture.bridge->was_called("record_messages_synced"));
 
-  std::string hex_content;
-  for (const auto &byte : encrypted_bytes) { hex_content += std::format("{:02x}", byte); }
+  auto transport_cmd = fixture.transport_out_queue->try_pop();
+  REQUIRE(transport_cmd.has_value());
+  if (transport_cmd.has_value()) {
+    const auto &send_cmd = std::get<core::events::transport::send>(*transport_cmd);
+    const auto subscription_id = nlohmann::json::parse(bytes_to_string(send_cmd.bytes))[1].get<std::string>();
 
-  constexpr std::uint32_t test_timestamp = 1234567890;
-  const auto signed_event_json =
-    fixture.alice_bridge->create_and_sign_encrypted_message(fixture.bob_rdx, hex_content, test_timestamp, "test-0.1.0");
+    SECTION("sync is recorded when stored events end")
+    {
+      const auto eose = nlohmann::json::array({ "EOSE", subscription_id }).dump();
+      fixture.in_queue->push(core::events::transport::bytes_received{ .bytes = string_to_bytes(eose) });
+      boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
+      run();
 
-  auto event_parsed = nlohmann::json::parse(signed_event_json);
+      CHECK(fixture.bridge->messages_synced_at >= before);
+      CHECK(fixture.bridge->messages_synced_at <= static_cast<std::uint64_t>(std::time(nullptr)));
+    }
 
-  CHECK(event_parsed.contains("pubkey"));
-  const std::string sender_nostr_pubkey = event_parsed["pubkey"].template get<std::string>();
-  CHECK(sender_nostr_pubkey.length() == 64);
+    SECTION("sync is not recorded when the relay does not finish in time")
+    {
+      fixture.io_context->restart();
+      fixture.io_context->run();
 
-  CHECK(event_parsed.contains("tags"));
-  CHECK(event_parsed["tags"].is_array());
-
-  auto p_tag = std::ranges::find_if(
-    event_parsed["tags"], [](const auto &tag) -> auto { return tag.is_array() and tag[0] == "p"; });
-  CHECK(p_tag != event_parsed["tags"].end());
-
-  const std::string recipient_nostr_pubkey = (*p_tag)[1].template get<std::string>();
-  CHECK(recipient_nostr_pubkey.length() == 64);
-  CHECK(recipient_nostr_pubkey != sender_nostr_pubkey);
-}
-
-TEST_CASE("received encrypted message can be decrypted using sender's RDX identity",
-  "[session_orchestrator][messages][decrypt]")
-{
-  const two_bridge_fixture fixture{ (std::filesystem::temp_directory_path() / "test_decrypt_rdx_alice.db").string(),
-    (std::filesystem::temp_directory_path() / "test_decrypt_rdx_bob.db").string() };
-
-  const std::string plaintext = "Decrypt test message";
-  const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
-
-  auto encrypted_bytes = fixture.alice_bridge->encrypt_message(fixture.bob_rdx, message_bytes);
-
-  std::string hex_content;
-  for (const auto &byte : encrypted_bytes) { hex_content += std::format("{:02x}", byte); }
-
-  constexpr std::uint32_t test_timestamp = 1234567890;
-  const auto signed_event_json =
-    fixture.alice_bridge->create_and_sign_encrypted_message(fixture.bob_rdx, hex_content, test_timestamp, "test-0.1.0");
-
-  auto event_parsed = nlohmann::json::parse(signed_event_json);
-  const std::string alice_nostr_pubkey = event_parsed["pubkey"].template get<std::string>();
-
-  auto alice_contact = fixture.bob_bridge->lookup_contact(alice_nostr_pubkey);
-  CHECK(alice_contact.rdx_fingerprint == fixture.alice_rdx);
-  CHECK(alice_contact.user_alias == "alice");
-
-  std::vector<uint8_t> encrypted_bytes_from_event;
-  const std::string content_hex = event_parsed["content"].template get<std::string>();
-  constexpr int hex_base = 16;
-  for (size_t i = 0; i < content_hex.length(); i += 2) {
-    auto byte_string = content_hex.substr(i, 2);
-    auto byte_value = static_cast<uint8_t>(std::stoul(byte_string, nullptr, hex_base));
-    encrypted_bytes_from_event.push_back(byte_value);
+      CHECK_FALSE(fixture.bridge->was_called("record_messages_synced"));
+    }
   }
-
-  auto [decrypted_bytes, metadata] = fixture.bob_bridge->decrypt_message(fixture.alice_rdx, encrypted_bytes_from_event);
-
-  const std::string decrypted_content(decrypted_bytes.begin(), decrypted_bytes.end());
-  CHECK(decrypted_content == plaintext);
 }
 
 TEST_CASE("received encrypted message produces message_received event with correct sender identification",
@@ -1061,18 +1003,9 @@ TEST_CASE("received encrypted message produces message_received event with corre
   const std::string plaintext = "Sender identification test";
   const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
 
-  auto encrypted_bytes = fixture.alice_bridge->encrypt_message(fixture.bob_rdx, message_bytes);
+  const auto event_json = nlohmann::json::parse(fixture.alice_bridge->wrap_message(fixture.bob_rdx, message_bytes));
 
-  std::string hex_content;
-  for (const auto &byte : encrypted_bytes) { hex_content += std::format("{:02x}", byte); }
-
-  constexpr std::uint32_t test_timestamp = 1234567890;
-  const auto signed_event_json =
-    fixture.alice_bridge->create_and_sign_encrypted_message(fixture.bob_rdx, hex_content, test_timestamp, "test-0.1.0");
-
-  auto event_parsed = nlohmann::json::parse(signed_event_json);
-
-  const nlohmann::json nostr_event_message = nlohmann::json::array({ "EVENT", "test_sub_id", event_parsed });
+  const nlohmann::json nostr_event_message = nlohmann::json::array({ "EVENT", "test_sub_id", event_json });
   const std::string nostr_message_json = nostr_event_message.dump();
 
   fixture.bob_in->push(core::events::transport::bytes_received{ .bytes = string_to_bytes(nostr_message_json) });
@@ -1103,17 +1036,8 @@ TEST_CASE("session_orchestrator republishes bundle when encrypted message indica
   const std::string plaintext = "Message that consumes pre-key";
   const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
 
-  auto encrypted_bytes = fixture.alice_bridge->encrypt_message(fixture.bob_rdx, message_bytes);
-
-  std::string hex_content;
-  for (const auto &byte : encrypted_bytes) { hex_content += std::format("{:02x}", byte); }
-
-  constexpr std::uint32_t test_timestamp = 1234567890;
-  const auto signed_event_json =
-    fixture.alice_bridge->create_and_sign_encrypted_message(fixture.bob_rdx, hex_content, test_timestamp, "test-0.1.0");
-
-  auto event_parsed = nlohmann::json::parse(signed_event_json);
-  const nlohmann::json nostr_event_message = nlohmann::json::array({ "EVENT", "test_sub_id", event_parsed });
+  const auto event_json = nlohmann::json::parse(fixture.alice_bridge->wrap_message(fixture.bob_rdx, message_bytes));
+  const nlohmann::json nostr_event_message = nlohmann::json::array({ "EVENT", "test_sub_id", event_json });
   const std::string nostr_message_json = nostr_event_message.dump();
 
   fixture.bob_in->push(core::events::transport::bytes_received{ .bytes = string_to_bytes(nostr_message_json) });
@@ -1181,7 +1105,6 @@ TEST_CASE("reply to unknown sender includes correct nostr pubkey in p tag",
   const auto alice_bundle_info = alice.bridge->generate_prekey_bundle_announcement("test-0.1.0");
   const auto alice_bundle_json = nlohmann::json::parse(alice_bundle_info.announcement_json);
   const std::string alice_bundle_base64 = alice_bundle_json["content"].template get<std::string>();
-  const std::string alice_nostr_pubkey = alice_bundle_json["pubkey"].template get<std::string>();
 
   const auto bob_bundle_info = bob.bridge->generate_prekey_bundle_announcement("test-0.1.0");
   const auto bob_bundle_json = nlohmann::json::parse(bob_bundle_info.announcement_json);
@@ -1193,21 +1116,7 @@ TEST_CASE("reply to unknown sender includes correct nostr pubkey in p tag",
   // Bob sends message to Alice
   const std::string plaintext = "Hello Alice from unknown Bob!";
   const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
-  auto encrypted_bytes = bob.bridge->encrypt_message(alice_rdx, message_bytes);
-
-  std::string hex_content;
-  for (const auto &byte : encrypted_bytes) { hex_content += std::format("{:02x}", byte); }
-
-  // Create Nostr event from Bob to Alice
-  constexpr std::uint64_t test_timestamp = 1234567890;
-  constexpr std::uint32_t encrypted_message_kind = 40001;
-  const nlohmann::json event_json = { { "id", "test_event_unknown_bob" },
-    { "pubkey", bob_nostr_pubkey },
-    { "created_at", test_timestamp },
-    { "kind", encrypted_message_kind },
-    { "content", hex_content },
-    { "sig", "signature" },
-    { "tags", nlohmann::json::array({ nlohmann::json::array({ "p", alice_nostr_pubkey }) }) } };
+  const auto event_json = nlohmann::json::parse(bob.bridge->wrap_message(alice_rdx, message_bytes));
 
   const std::string nostr_message_json = nlohmann::json::array({ "EVENT", "sub_id_unknown", event_json }).dump();
 
@@ -1247,7 +1156,7 @@ TEST_CASE("reply to unknown sender includes correct nostr pubkey in p tag",
   auto bundle_cmd = bundle_future.get();
   CHECK(std::holds_alternative<core::events::transport::send>(bundle_cmd));
 
-  // Now pop the actual reply message (kind 40001)
+  // Now pop the actual reply message (kind 1059)
   CHECK_FALSE(alice.transport_out_queue->empty());
   alice.io_context->restart();
   auto reply_future =
@@ -1266,7 +1175,7 @@ TEST_CASE("reply to unknown sender includes correct nostr pubkey in p tag",
   const auto &reply_event = parsed[1];
 
   // Verify it's an encrypted message, not a bundle
-  CHECK(reply_event["kind"] == 40001);
+  CHECK(reply_event["kind"] == 1059);
 
   // Verify the p tag contains Bob's Nostr pubkey
   CHECK(reply_event.contains("tags"));
@@ -1287,28 +1196,11 @@ TEST_CASE("trust updates alias for existing contact without bundle", "[session_o
   const auto alice_bundle_json = nlohmann::json::parse(alice_bundle_info.announcement_json);
   const std::string alice_bundle_base64 = alice_bundle_json["content"].template get<std::string>();
 
-  const auto bob_bundle_info = bob.bridge->generate_prekey_bundle_announcement("test-0.1.0");
-  const auto bob_bundle_json = nlohmann::json::parse(bob_bundle_info.announcement_json);
-  const std::string bob_nostr_pubkey = bob_bundle_json["pubkey"].template get<std::string>();
-
   const std::string alice_rdx = bob.bridge->add_contact_and_establish_session_from_base64(alice_bundle_base64, "Alice");
 
   const std::string plaintext = "Hello Alice from Bob!";
   const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
-  auto encrypted_bytes = bob.bridge->encrypt_message(alice_rdx, message_bytes);
-
-  std::string hex_content;
-  for (const auto &byte : encrypted_bytes) { hex_content += std::format("{:02x}", byte); }
-
-  constexpr std::uint64_t test_timestamp = 1234567890;
-  constexpr std::uint32_t encrypted_message_kind = 40001;
-  const nlohmann::json event_json = { { "id", "test_event_bob" },
-    { "pubkey", bob_nostr_pubkey },
-    { "created_at", test_timestamp },
-    { "kind", encrypted_message_kind },
-    { "content", hex_content },
-    { "sig", "signature" },
-    { "tags", nlohmann::json::array({ nlohmann::json::array({ "p", alice_rdx }) }) } };
+  const auto event_json = nlohmann::json::parse(bob.bridge->wrap_message(alice_rdx, message_bytes));
 
   const std::string nostr_message_json = nlohmann::json::array({ "EVENT", "sub_id", event_json }).dump();
 

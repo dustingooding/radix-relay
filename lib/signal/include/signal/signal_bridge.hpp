@@ -3,6 +3,7 @@
 #include <core/contact_info.hpp>
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <rust/cxx.h>
 #include <signal_bridge_cxx/lib.h>
 #include <signal_types/signal_types.hpp>
@@ -57,24 +58,21 @@ public:
   [[nodiscard]] auto list_contacts() const -> std::vector<core::contact_info>;
 
   /**
-   * @brief Encrypts a message for a peer.
+   * @brief Encrypts a message for a peer and wraps it in a Nostr event that hides who sent it.
    *
-   * @param rdx Recipient's RDX fingerprint or Nostr pubkey
+   * @param rdx Recipient's RDX fingerprint, alias, or Nostr pubkey
    * @param bytes Plaintext message bytes
-   * @return Encrypted message bytes
+   * @return Signed Nostr event JSON, ready to publish
    */
-  [[nodiscard]] auto encrypt_message(const std::string &rdx, const std::vector<uint8_t> &bytes) const
-    -> std::vector<uint8_t>;
+  [[nodiscard]] auto wrap_message(const std::string &rdx, const std::vector<uint8_t> &bytes) const -> std::string;
 
   /**
-   * @brief Decrypts an incoming message.
+   * @brief Unwraps and decrypts an incoming gift-wrap event.
    *
-   * @param rdx Sender's RDX fingerprint or Nostr pubkey (peer hint)
-   * @param bytes Encrypted message bytes
-   * @return Decryption result with plaintext and metadata
+   * @param event_json Nostr event JSON
+   * @return The message, or std::nullopt if the event holds no new message for this node
    */
-  [[nodiscard]] auto decrypt_message(const std::string &rdx, const std::vector<uint8_t> &bytes) const
-    -> decryption_result;
+  [[nodiscard]] auto unwrap_message(const std::string &event_json) const -> std::optional<received_message>;
 
   /**
    * @brief Establishes a session from a prekey bundle.
@@ -119,20 +117,6 @@ public:
   auto assign_contact_alias(const std::string &rdx, const std::string &alias) const -> void;
 
   /**
-   * @brief Creates and signs a Nostr encrypted message event.
-   *
-   * @param rdx Recipient's RDX fingerprint or Nostr pubkey
-   * @param content Hex-encoded encrypted content
-   * @param timestamp Unix timestamp
-   * @param version Protocol version string
-   * @return Signed Nostr event JSON
-   */
-  [[nodiscard]] auto create_and_sign_encrypted_message(const std::string &rdx,
-    const std::string &content,
-    uint32_t timestamp,
-    const std::string &version) const -> std::string;
-
-  /**
    * @brief Looks up a contact by RDX fingerprint or alias.
    *
    * @param alias Contact identifier (RDX fingerprint or user alias)
@@ -153,18 +137,19 @@ public:
    * @brief Creates a Nostr subscription filter for messages to this node.
    *
    * @param subscription_id Subscription identifier
-   * @param since_timestamp Optional timestamp to filter messages since
+   * @param since_timestamp Start of the subscription. By default, it starts early enough to
+   * include everything published since the last sync.
    * @return REQ message JSON
    */
   [[nodiscard]] auto create_subscription_for_self(const std::string &subscription_id,
     std::uint64_t since_timestamp = 0) const -> std::string;
 
   /**
-   * @brief Updates the timestamp of the last received message.
+   * @brief Records when the relay had delivered every message stored for this node.
    *
-   * @param timestamp Unix timestamp
+   * @param timestamp Unix timestamp in seconds
    */
-  auto update_last_message_timestamp(std::uint64_t timestamp) const -> void;
+  auto record_messages_synced(std::uint64_t timestamp) const -> void;
 
   /**
    * @brief Performs periodic key maintenance and rotation.
