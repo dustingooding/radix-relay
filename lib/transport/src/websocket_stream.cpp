@@ -1,6 +1,8 @@
 #include <transport/websocket_stream.hpp>
 
+#include <algorithm>
 #include <boost/asio/ssl/host_name_verification.hpp>
+#include <spdlog/spdlog.h>
 #include <string>
 #include <utility>
 
@@ -8,9 +10,59 @@ namespace radix_relay::transport {
 
 namespace beast = boost::beast;
 
+namespace {
+
+  /// Describes the HTTP status of a server that answered without opening a WebSocket
+  class refusal_category_t final : public boost::system::error_category
+  {
+  public:
+    [[nodiscard]] auto name() const noexcept -> const char * override { return "radix_relay.websocket_refusal"; }
+
+    [[nodiscard]] auto message(int status) const -> std::string override
+    {
+      const auto reason = beast::http::obsolete_reason(beast::http::int_to_status(static_cast<unsigned>(status)));
+      return "The server refused the WebSocket connection: HTTP " + std::to_string(status) + " " + std::string(reason);
+    }
+  };
+
+  auto refusal_category() -> const refusal_category_t &
+  {
+    static const refusal_category_t category;
+    return category;
+  }
+
+  /// Shortens text from the server and hides characters that could forge log lines
+  auto safe_for_log(std::string text) -> std::string
+  {
+    constexpr std::size_t max_length = 300;
+    constexpr char first_printable = ' ';
+    constexpr char last_printable = '~';
+    text.resize(std::min(text.size(), max_length));
+    std::ranges::replace_if(
+      text, [](char character) { return character < first_printable or character > last_printable; }, ' ');
+    return text;
+  }
+
+  auto explain_refusal(const boost::system::error_code &error, const beast::websocket::response_type &response)
+    -> boost::system::error_code
+  {
+    if (error != beast::websocket::error::upgrade_declined) { return error; }
+
+    const boost::system::error_code refusal(static_cast<int>(response.result_int()), refusal_category());
+    spdlog::warn("[websocket_stream] {}. Server: '{}', Retry-After: '{}', body: '{}'",
+      refusal.message(),
+      safe_for_log(std::string(response[beast::http::field::server])),
+      safe_for_log(std::string(response[beast::http::field::retry_after])),
+      safe_for_log(response.body()));
+    return refusal;
+  }
+
+}// namespace
+
 struct websocket_stream::connection
 {
   beast::websocket::stream<beast::ssl_stream<beast::tcp_stream>> ws;
+  beast::websocket::response_type handshake_response;
   beast::flat_buffer read_buffer;
 
   connection(boost::asio::io_context &io_context, boost::asio::ssl::context &ssl_context)
@@ -99,10 +151,12 @@ auto websocket_stream::async_connect(websocket_connection_params params,
                     req.set(beast::http::field::user_agent, std::string(BOOST_BEAST_VERSION_STRING) + " radix-relay");
                   }));
 
-                connection->ws.async_handshake(host_str,
+                connection->ws.async_handshake(connection->handshake_response,
+                  host_str,
                   path_str,
-                  [connection, handler = std::move(handler)](
-                    const boost::system::error_code &ws_error) -> void { handler(ws_error, 0); });
+                  [connection, handler = std::move(handler)](const boost::system::error_code &ws_error) -> void {
+                    handler(explain_refusal(ws_error, connection->handshake_response), 0);
+                  });
               });
           });
     });
