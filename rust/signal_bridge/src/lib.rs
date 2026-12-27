@@ -73,18 +73,6 @@ impl SignalBridge {
                 [],
             )
             .map_err(|e| SignalBridgeError::Storage(e.to_string()))?;
-
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS bundle_metadata (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    pre_key_id INTEGER NOT NULL,
-                    signed_pre_key_id INTEGER NOT NULL,
-                    kyber_pre_key_id INTEGER NOT NULL,
-                    published_at INTEGER NOT NULL
-                )",
-                [],
-            )
-            .map_err(|e| SignalBridgeError::Storage(e.to_string()))?;
         }
 
         let nostr_config = NostrConfig {
@@ -119,24 +107,6 @@ impl SignalBridge {
         conn.execute(
             "INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES ('last_message_timestamp', ?1, strftime('%s', 'now'))",
             [timestamp.to_string()],
-        ).map_err(|e| SignalBridgeError::Storage(e.to_string()))?;
-        Ok(())
-    }
-
-    fn record_published_bundle(
-        &self,
-        pre_key_id: u32,
-        signed_pre_key_id: u32,
-        kyber_pre_key_id: u32,
-    ) -> Result<(), SignalBridgeError> {
-        let conn = self.lotl.connection();
-        let conn = conn.lock().unwrap();
-        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-
-        conn.execute(
-            "INSERT OR REPLACE INTO bundle_metadata (id, pre_key_id, signed_pre_key_id, kyber_pre_key_id, published_at)
-             VALUES (1, ?1, ?2, ?3, ?4)",
-            rusqlite::params![pre_key_id, signed_pre_key_id, kyber_pre_key_id, now],
         ).map_err(|e| SignalBridgeError::Storage(e.to_string()))?;
         Ok(())
     }
@@ -393,7 +363,6 @@ impl SignalBridge {
 
         Ok(ffi::BundleInfo {
             announcement_json,
-            pre_key_id: bundle.pre_key_id,
             signed_pre_key_id: bundle.signed_pre_key_id,
             kyber_pre_key_id: bundle.kyber_pre_key_id,
         })
@@ -761,7 +730,6 @@ mod ffi {
     #[derive(Clone, Debug)]
     pub struct BundleInfo {
         pub announcement_json: String,
-        pub pre_key_id: u32,
         pub signed_pre_key_id: u32,
         pub kyber_pre_key_id: u32,
     }
@@ -769,7 +737,6 @@ mod ffi {
     #[derive(Clone, Debug)]
     pub struct PreKeyBundleWithMetadata {
         pub bundle_bytes: Vec<u8>,
-        pub pre_key_id: u32,
         pub signed_pre_key_id: u32,
         pub kyber_pre_key_id: u32,
     }
@@ -869,13 +836,6 @@ mod ffi {
 
         fn perform_key_maintenance(bridge: &mut SignalBridge) -> Result<KeyMaintenanceResult>;
 
-        fn record_published_bundle(
-            bridge: &mut SignalBridge,
-            pre_key_id: u32,
-            signed_pre_key_id: u32,
-            kyber_pre_key_id: u32,
-        ) -> Result<()>;
-
         fn get_conversations(
             bridge: &mut SignalBridge,
             include_archived: bool,
@@ -945,7 +905,6 @@ pub fn generate_pre_key_bundle(
     let bundle = rt.block_on(bridge.generate_pre_key_bundle())?;
     Ok(ffi::PreKeyBundleWithMetadata {
         bundle_bytes: bundle.bytes,
-        pre_key_id: bundle.pre_key_id,
         signed_pre_key_id: bundle.signed_pre_key_id,
         kyber_pre_key_id: bundle.kyber_pre_key_id,
     })
@@ -978,16 +937,6 @@ pub fn perform_key_maintenance(
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(bridge.perform_key_maintenance())
         .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })
-}
-
-pub fn record_published_bundle(
-    bridge: &mut SignalBridge,
-    pre_key_id: u32,
-    signed_pre_key_id: u32,
-    kyber_pre_key_id: u32,
-) -> Result<(), Box<dyn std::error::Error>> {
-    bridge.record_published_bundle(pre_key_id, signed_pre_key_id, kyber_pre_key_id)?;
-    Ok(())
 }
 
 pub fn generate_node_fingerprint(
@@ -1492,7 +1441,7 @@ mod tests {
         let event1 = bob.wrap_message(&alice_rdx, msg1).await?;
         let result1 = alice.unwrap_message(&event1).await?.unwrap();
         assert_eq!(result1.plaintext, msg1);
-        assert!(result1.should_republish_bundle);
+        assert!(!result1.should_republish_bundle);
 
         // Alice replies (session created from decrypting Bob's PreKeySignalMessage)
         let bob_contact = alice.lookup_contact(&bob_nostr)?;

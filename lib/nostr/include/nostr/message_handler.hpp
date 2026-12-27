@@ -27,9 +27,6 @@ struct publish_bundle_result
 {
   std::string event_id;///< Nostr event ID
   std::vector<std::byte> bytes;///< Serialized event bytes
-  std::uint32_t pre_key_id{};///< One-time prekey ID used
-  std::uint32_t signed_pre_key_id{};///< Signed prekey ID used
-  std::uint32_t kyber_pre_key_id{};///< Kyber prekey ID used
 };
 
 /**
@@ -122,7 +119,7 @@ public:
    * @brief Handles a publish identity command by generating and serializing a bundle.
    *
    * @param command Publish identity command
-   * @return Result containing event ID, bytes, and prekey IDs
+   * @return Result containing event ID and bytes
    */
   [[nodiscard]] auto handle(const core::events::publish_identity & /*command*/) -> publish_bundle_result
   {
@@ -154,11 +151,7 @@ public:
     bytes.resize(json_str.size());
     std::ranges::transform(json_str, bytes.begin(), [](char character) { return std::bit_cast<std::byte>(character); });
 
-    return publish_bundle_result{ .event_id = event_id,
-      .bytes = std::move(bytes),
-      .pre_key_id = bundle_info.pre_key_id,
-      .signed_pre_key_id = bundle_info.signed_pre_key_id,
-      .kyber_pre_key_id = bundle_info.kyber_pre_key_id };
+    return publish_bundle_result{ .event_id = event_id, .bytes = std::move(bytes) };
   }
 
   /**

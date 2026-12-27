@@ -47,7 +47,7 @@ struct noop_bridge
 
   static auto generate_prekey_bundle_announcement(const std::string & /*version*/) -> radix_relay::signal::bundle_info
   {
-    return { .announcement_json = "{}", .pre_key_id = 1, .signed_pre_key_id = 1, .kyber_pre_key_id = 1 };
+    return { .announcement_json = "{}", .signed_pre_key_id = 1, .kyber_pre_key_id = 1 };
   }
 
   static auto generate_empty_bundle_announcement(const std::string & /*version*/) -> std::string { return "{}"; }
@@ -69,11 +69,6 @@ struct noop_bridge
   {
     return { .signed_pre_key_rotated = false, .kyber_pre_key_rotated = false, .pre_keys_replenished = false };
   }
-
-  static auto record_published_bundle(std::uint32_t /*pre_key_id*/,
-    std::uint32_t /*signed_pre_key_id*/,
-    std::uint32_t /*kyber_pre_key_id*/) -> void
-  {}
 
   static auto get_conversation_messages(const std::string & /*rdx*/, std::uint32_t /*limit*/, std::uint32_t /*offset*/)
     -> std::vector<radix_relay::signal::stored_message>

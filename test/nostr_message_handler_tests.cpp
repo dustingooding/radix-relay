@@ -490,7 +490,7 @@ TEST_CASE("message_handler filters bundle announcements by content", "[message_h
   std::filesystem::remove(test_path);
 }
 
-TEST_CASE("message_handler returns should_republish_bundle flag in message_received", "[message_handler][republishing]")
+TEST_CASE("message_handler does not ask for a new bundle after a first message", "[message_handler][republishing]")
 {
   const std::string alice_path = "/tmp/nostr_handler_republish_alice.db";
   const std::string bob_path = "/tmp/nostr_handler_republish_bob.db";
@@ -527,7 +527,7 @@ TEST_CASE("message_handler returns should_republish_bundle flag in message_recei
       CHECK(result->content == plaintext);
       CHECK(result->timestamp >= before_sending);
       CHECK(result->timestamp <= radix_relay::platform::current_timestamp_ms());
-      CHECK(result->should_republish_bundle);
+      CHECK_FALSE(result->should_republish_bundle);
     }
   }
 
@@ -581,7 +581,7 @@ TEST_CASE("message_handler handles gift_wrap from unknown sender", "[message_han
       CHECK(result->content == plaintext);
       CHECK(result->timestamp >= before_sending);
       CHECK(result->timestamp <= radix_relay::platform::current_timestamp_ms());
-      CHECK(result->should_republish_bundle);// Pre-key was consumed
+      CHECK_FALSE(result->should_republish_bundle);
 
       // Assert: Bob is now in Alice's contacts
       auto alice_contacts_after = alice_bridge->list_contacts();
