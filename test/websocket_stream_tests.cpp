@@ -6,10 +6,12 @@
 #include <boost/asio.hpp>
 #include <boost/asio/ssl.hpp>
 #include <boost/beast/core.hpp>
+#include <boost/beast/http.hpp>
 #include <boost/beast/ssl.hpp>
 #include <boost/beast/websocket.hpp>
 #include <boost/beast/websocket/ssl.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <chrono>
 #include <cstddef>
 #include <memory>
@@ -58,6 +60,8 @@ public:
     return "wss://" + host + ":" + std::to_string(acceptor_.local_endpoint().port());
   }
 
+  auto refuse_clients_with(boost::beast::http::status status) -> void { refusal_ = status; }
+
   auto drop_client() -> void { boost::beast::get_lowest_layer(*client_).close(); }
 
 private:
@@ -72,6 +76,10 @@ private:
       try {
         co_await client->next_layer().async_handshake(
           boost::asio::ssl::stream_base::server, boost::asio::use_awaitable);
+        if (refusal_.has_value()) {
+          co_await refuse(client, *refusal_);
+          continue;
+        }
         co_await client->async_accept(boost::asio::use_awaitable);
         while (true) {
           boost::beast::flat_buffer message;
@@ -85,9 +93,23 @@ private:
     }
   }
 
+  static auto refuse(std::shared_ptr<client_t> client, boost::beast::http::status status)
+    -> boost::asio::awaitable<void>
+  {
+    namespace http = boost::beast::http;
+    boost::beast::flat_buffer buffer;
+    http::request<http::string_body> request;
+    co_await http::async_read(client->next_layer(), buffer, request, boost::asio::use_awaitable);
+
+    http::response<http::string_body> response{ status, request.version(), "Not today" };
+    response.prepare_payload();
+    co_await http::async_write(client->next_layer(), response, boost::asio::use_awaitable);
+  }
+
   boost::asio::ssl::context ssl_context_;
   boost::asio::ip::tcp::acceptor acceptor_;
   std::shared_ptr<client_t> client_;
+  std::optional<boost::beast::http::status> refusal_;
 };
 
 struct connection_fixture
@@ -194,6 +216,18 @@ TEST_CASE("websocket_stream rejects a certificate that belongs to another host",
   fixture.process(core::events::transport::connect{ .url = fixture.server.url("127.0.0.1") });
 
   CHECK(fixture.wait_for<core::events::transport::connect_failed>().has_value());
+}
+
+TEST_CASE("websocket_stream reports the HTTP status of a relay that refuses the connection", "[transport][websocket]")
+{
+  connection_fixture fixture;
+  fixture.server.refuse_clients_with(boost::beast::http::status::too_many_requests);
+
+  fixture.process(core::events::transport::connect{ .url = fixture.server.url("localhost") });
+
+  const auto failure =
+    fixture.wait_for<core::events::transport::connect_failed>().value_or(core::events::transport::connect_failed{});
+  CHECK_THAT(failure.error_message, Catch::Matchers::ContainsSubstring("HTTP 429 Too Many Requests"));
 }
 
 }// namespace radix_relay::transport::test
