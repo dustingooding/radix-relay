@@ -249,17 +249,22 @@ struct transport_fixture
       in_queue->push(command);
       boost::asio::co_spawn(*io_context, subject.run_once(), boost::asio::detached);
     }
-    constexpr auto time_for_pending_work = std::chrono::milliseconds(100);
+    // Does everything that is ready, but does not wait for the time to reconnect
     io_context->restart();
-    io_context->run_for(time_for_pending_work);
+    io_context->poll();
   }
 
-  auto run_until_connection_attempts(std::size_t count) const -> void
+  template<typename Condition> auto run_until(Condition condition) const -> void
   {
     constexpr auto patience = std::chrono::seconds(30);
     const auto deadline = std::chrono::steady_clock::now() + patience;
     io_context->restart();
-    while (stream->get_connections().size() < count and io_context->run_one_until(deadline) > 0) {}
+    while (not condition() and io_context->run_one_until(deadline) > 0) {}
+  }
+
+  auto run_until_connection_attempts(std::size_t count) const -> void
+  {
+    run_until([&]() -> bool { return stream->get_connections().size() >= count; });
   }
 
   template<typename Event> [[nodiscard]] auto pop() const -> std::optional<Event>
@@ -294,18 +299,18 @@ TEST_CASE("Transport reports a lost connection and refuses to send until reconne
 
 TEST_CASE("Transport keeps trying to connect to a relay that refuses", "[nostr][transport][reconnect]")
 {
-  constexpr std::size_t attempts = 4;
+  constexpr std::size_t attempts = 3;
   transport_fixture fixture(transport_fixture::almost_immediately);
 
   fixture.stream->set_connect_failure(true);
   fixture.in_queue->push(core::events::transport::connect{ .url = "wss://relay.example:444/path" });
   boost::asio::co_spawn(*fixture.io_context, fixture.subject.run_once(), boost::asio::detached);
-  fixture.run_until_connection_attempts(attempts - 1);
+  fixture.run_until_connection_attempts(attempts);
   fixture.stream->set_connect_failure(false);
-  fixture.process({});
+  fixture.run_until([&]() -> bool { return fixture.stream->is_connected(); });
 
   const auto &connections = fixture.stream->get_connections();
-  REQUIRE(connections.size() >= attempts - 1);
+  REQUIRE(connections.size() >= attempts);
   CHECK(connections.back().host == "relay.example");
   CHECK(connections.back().port == "444");
   CHECK(connections.back().path == "/path");
@@ -334,13 +339,13 @@ TEST_CASE("Transport stops trying to connect after a disconnect command", "[nost
   fixture.in_queue->push(core::events::transport::connect{ .url = "wss://relay.damus.io" });
   boost::asio::co_spawn(*fixture.io_context, fixture.subject.run_once(), boost::asio::detached);
   fixture.run_until_connection_attempts(2);
-  fixture.in_queue->push(core::events::transport::disconnect{});
-  boost::asio::co_spawn(*fixture.io_context, fixture.subject.run_once(), boost::asio::detached);
-  fixture.process({});
+  fixture.process({ core::events::transport::disconnect{} });
 
   const auto attempts = fixture.stream->get_connections().size();
   CHECK(attempts >= 2);
-  fixture.process({});
+  constexpr auto time_for_many_attempts = std::chrono::milliseconds(100);
+  fixture.io_context->restart();
+  fixture.io_context->run_for(time_for_many_attempts);
   CHECK(fixture.stream->get_connections().size() == attempts);
 }
 
@@ -352,7 +357,7 @@ TEST_CASE("Transport tries only the newest relay", "[nostr][transport][reconnect
   fixture.process({ core::events::transport::connect{ .url = "wss://old.example" } });
   fixture.process({ core::events::transport::connect{ .url = "wss://new.example" } });
   const auto attempts = fixture.stream->get_connections().size();
-  fixture.process({});
+  fixture.run_until_connection_attempts(attempts + 3);
 
   const auto &connections = fixture.stream->get_connections();
   REQUIRE(connections.size() > attempts);
@@ -379,7 +384,7 @@ TEST_CASE("Transport keeps retrying the current relay after an unsupported addre
   fixture.process({ core::events::transport::connect{ .url = "wss://relay.example:444/path" } });
   fixture.process({ core::events::transport::connect{ .url = "ws://unsupported.example" } });
   const auto attempts = fixture.stream->get_connections().size();
-  fixture.process({});
+  fixture.run_until_connection_attempts(attempts + 3);
 
   const auto &connections = fixture.stream->get_connections();
   REQUIRE(connections.size() > attempts);
