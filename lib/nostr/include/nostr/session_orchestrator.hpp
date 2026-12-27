@@ -636,6 +636,7 @@ private:
   {
     emit_connection_monitor_event(evt);
 
+    connected_ = false;
     spdlog::error("[session_orchestrator] Transport connect failed: {}", evt.error_message);
     std::ignore = bridge_;
   }
