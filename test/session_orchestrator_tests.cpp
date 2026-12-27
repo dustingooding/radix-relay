@@ -1031,22 +1031,18 @@ TEST_CASE("received encrypted message produces message_received event with corre
 TEST_CASE("session_orchestrator republishes bundle when encrypted message indicates pre-key consumption",
   "[session_orchestrator][republish][prekey]")
 {
-  const two_bridge_fixture fixture{ (std::filesystem::temp_directory_path() / "test_republish_alice.db").string(),
-    (std::filesystem::temp_directory_path() / "test_republish_bob.db").string() };
+  const test_double_fixture_t fixture;
+  fixture.bridge->message_to_unwrap = radix_relay::signal::received_message{
+    .sender_rdx = "RDX:alice", .plaintext = {}, .timestamp = 0, .should_republish_bundle = true
+  };
 
-  const std::string plaintext = "Message that consumes pre-key";
-  const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
+  const auto event_message = nlohmann::json::array({ "EVENT", "test_sub_id", { { "kind", 1059 } } });
+  fixture.in_queue->push(core::events::transport::bytes_received{ .bytes = string_to_bytes(event_message.dump()) });
+  boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
+  fixture.io_context->run();
 
-  const auto event_json = nlohmann::json::parse(fixture.alice_bridge->wrap_message(fixture.bob_rdx, message_bytes));
-  const nlohmann::json nostr_event_message = nlohmann::json::array({ "EVENT", "test_sub_id", event_json });
-  const std::string nostr_message_json = nostr_event_message.dump();
-
-  fixture.bob_in->push(core::events::transport::bytes_received{ .bytes = string_to_bytes(nostr_message_json) });
-  boost::asio::co_spawn(*fixture.bob_io, fixture.bob_orch->run_once(), boost::asio::detached);
-  fixture.bob_io->run();
-
-  CHECK_FALSE(fixture.bob_transport_out->empty());
-  auto transport_cmd = fixture.bob_transport_out->try_pop();
+  CHECK_FALSE(fixture.transport_out_queue->empty());
+  auto transport_cmd = fixture.transport_out_queue->try_pop();
   REQUIRE(transport_cmd.has_value());
   if (transport_cmd.has_value()) {
     CHECK(std::holds_alternative<core::events::transport::send>(*transport_cmd));
@@ -1092,6 +1088,34 @@ TEST_CASE("session_orchestrator republishes bundle on connection if keys rotated
   }
 
   CHECK(found_bundle);
+}
+
+TEST_CASE("session_orchestrator maintains keys on request only while connected", "[session_orchestrator][maintenance]")
+{
+  const test_double_fixture_t fixture;
+  const auto process = [&fixture](const core::events::session_orchestrator::in_t &event) -> void {
+    fixture.in_queue->push(event);
+    boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
+    fixture.io_context->restart();
+    fixture.io_context->run();
+  };
+  const auto maintenance_count = [&fixture]() -> std::ptrdiff_t {
+    return std::ranges::count(fixture.bridge->called_methods, "perform_key_maintenance");
+  };
+
+  process(core::events::maintain_keys{});
+  CHECK(maintenance_count() == 0);
+
+  process(core::events::transport::connected{
+    .url = "wss://relay.example.com", .type = core::events::transport_type::internet });
+  CHECK(maintenance_count() == 1);
+
+  process(core::events::maintain_keys{});
+  CHECK(maintenance_count() == 2);
+
+  process(core::events::transport::disconnected{});
+  process(core::events::maintain_keys{});
+  CHECK(maintenance_count() == 2);
 }
 
 TEST_CASE("reply to unknown sender includes correct nostr pubkey in p tag",
@@ -1146,24 +1170,14 @@ TEST_CASE("reply to unknown sender includes correct nostr pubkey in p tag",
   boost::asio::co_spawn(*alice.io_context, alice.orchestrator->run_once(), boost::asio::detached);
   alice.io_context->run();
 
-  // Alice's transport queue should have messages (bundle republish first, then reply)
-  CHECK_FALSE(alice.transport_out_queue->empty());
-
-  // Pop the bundle republish message (kind 30078)
-  alice.io_context->restart();
-  auto bundle_future =
-    boost::asio::co_spawn(*alice.io_context, alice.transport_out_queue->pop(), boost::asio::use_future);
-  alice.io_context->run();
-  auto bundle_cmd = bundle_future.get();
-  CHECK(std::holds_alternative<core::events::transport::send>(bundle_cmd));
-
-  // Now pop the actual reply message (kind 1059)
+  // The reply is the only thing Alice publishes
   CHECK_FALSE(alice.transport_out_queue->empty());
   alice.io_context->restart();
   auto reply_future =
     boost::asio::co_spawn(*alice.io_context, alice.transport_out_queue->pop(), boost::asio::use_future);
   alice.io_context->run();
   auto reply_cmd = reply_future.get();
+  CHECK(alice.transport_out_queue->empty());
 
   CHECK(std::holds_alternative<core::events::transport::send>(reply_cmd));
   const auto &send_cmd = std::get<core::events::transport::send>(reply_cmd);

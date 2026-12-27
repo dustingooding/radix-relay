@@ -126,6 +126,11 @@ struct subscribe_identities
 {
 };
 
+/// Rotate old encryption keys and republish the bundle if any changed
+struct maintain_keys
+{
+};
+
 /// Subscribe to encrypted messages for this node
 struct subscribe_messages
 {
@@ -364,6 +369,7 @@ namespace session_orchestrator {
     subscribe_identities,
     subscribe_messages,
     list_identities,
+    maintain_keys,
     connect,
     transport::bytes_received,
     transport::connected,

@@ -66,7 +66,6 @@ auto bridge::generate_prekey_bundle_announcement(const std::string &version) con
   auto bundle_result = radix_relay::generate_prekey_bundle_announcement(*bridge_, version.c_str());
   return {
     .announcement_json = std::string(bundle_result.announcement_json),
-    .pre_key_id = bundle_result.pre_key_id,
     .signed_pre_key_id = bundle_result.signed_pre_key_id,
     .kyber_pre_key_id = bundle_result.kyber_pre_key_id,
   };
@@ -121,13 +120,6 @@ auto bridge::perform_key_maintenance() const -> signal::key_maintenance_result
     .kyber_pre_key_rotated = rust_result.kyber_pre_key_rotated,
     .pre_keys_replenished = rust_result.pre_keys_replenished,
   };
-}
-
-auto bridge::record_published_bundle(std::uint32_t pre_key_id,
-  std::uint32_t signed_pre_key_id,
-  std::uint32_t kyber_pre_key_id) const -> void
-{
-  radix_relay::record_published_bundle(*bridge_, pre_key_id, signed_pre_key_id, kyber_pre_key_id);
 }
 
 auto bridge::get_conversations(bool include_archived) const -> std::vector<conversation>

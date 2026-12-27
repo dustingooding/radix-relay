@@ -137,6 +137,7 @@ private:
   std::shared_ptr<async::async_queue<core::events::presentation_event_variant_t>> presentation_out_queue_;
   std::shared_ptr<async::async_queue<core::events::connection_monitor::in_t>> connection_monitor_out_queue_;
   std::vector<discovered_bundle> discovered_bundles_;
+  bool connected_{ false };
 
   /**
    * @brief Emits an event to the transport queue.
@@ -214,10 +215,6 @@ private:
         try {
           auto ok_response =
             co_await self->tracker_->template async_track<nostr::protocol::ok>(result.event_id, self->request_timeout_);
-          if (ok_response.accepted) {
-            self->bridge_->record_published_bundle(
-              result.pre_key_id, result.signed_pre_key_id, result.kyber_pre_key_id);
-          }
           self->emit_presentation_event(
             core::events::bundle_published{ .event_id = result.event_id, .accepted = ok_response.accepted });
         } catch (const std::exception &e) {
@@ -594,6 +591,25 @@ private:
   }
 
   /**
+   * @brief Rotates old keys and republishes the bundle if any changed.
+   *
+   * Does nothing while disconnected, because the new bundle could not be published. Connecting runs it again.
+   *
+   * @param evt Key maintenance request
+   */
+  auto handle(const core::events::maintain_keys & /*evt*/) -> void
+  {
+    if (not connected_) { return; }
+
+    auto maintenance_result = bridge_->perform_key_maintenance();
+
+    if (maintenance_result.signed_pre_key_rotated or maintenance_result.kyber_pre_key_rotated) {
+      spdlog::info("[session_orchestrator] Keys rotated, republishing bundle");
+      handle(core::events::publish_identity{});
+    }
+  }
+
+  /**
    * @brief Handles transport connected event by performing key maintenance and subscribing.
    *
    * @param evt Connected event from transport
@@ -603,12 +619,8 @@ private:
     emit_connection_monitor_event(evt);
 
     spdlog::info("[session_orchestrator] Transport connected, performing key maintenance");
-    auto maintenance_result = bridge_->perform_key_maintenance();
-
-    if (maintenance_result.signed_pre_key_rotated or maintenance_result.kyber_pre_key_rotated) {
-      spdlog::info("[session_orchestrator] Keys rotated, republishing bundle");
-      handle(core::events::publish_identity{});
-    }
+    connected_ = true;
+    handle(core::events::maintain_keys{});
 
     spdlog::info("[session_orchestrator] Subscribing to identities and messages");
     handle(core::events::subscribe_identities{});
@@ -662,6 +674,7 @@ private:
     emit_connection_monitor_event(evt);
 
     spdlog::info("[session_orchestrator] Transport disconnected");
+    connected_ = false;
     std::ignore = bridge_;
   }
 };

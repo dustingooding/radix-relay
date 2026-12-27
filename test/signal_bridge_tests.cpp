@@ -236,7 +236,7 @@ TEST_CASE("signal::bridge generate_empty_bundle_announcement creates valid empty
   std::filesystem::remove(db_path);
 }
 
-TEST_CASE("signal::bridge unwrap_message signals pre-key consumption", "[signal][wrapper][encryption]")
+TEST_CASE("signal::bridge unwrap_message leaves the published bundle usable", "[signal][wrapper][encryption]")
 {
   auto timestamp =
     std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -247,7 +247,7 @@ TEST_CASE("signal::bridge unwrap_message signals pre-key consumption", "[signal]
                  / ("test_wrapper_metadata_bob_" + std::to_string(timestamp) + ".db"))
                   .string();
 
-  SECTION("First message signals pre-key consumption")
+  SECTION("First message does not ask for a new bundle")
   {
     {
       auto alice = std::make_shared<radix_relay::signal::bridge>(alice_db);
@@ -272,7 +272,7 @@ TEST_CASE("signal::bridge unwrap_message signals pre-key consumption", "[signal]
       std::string decrypted_str(result.plaintext.begin(), result.plaintext.end());
       CHECK(decrypted_str == plaintext);
       CHECK(result.sender_rdx == alice->get_node_fingerprint());
-      CHECK(result.should_republish_bundle);
+      CHECK_FALSE(result.should_republish_bundle);
     }
     std::filesystem::remove(alice_db);
     std::filesystem::remove(bob_db);
@@ -309,38 +309,37 @@ TEST_CASE("signal::bridge key maintenance", "[signal][wrapper][maintenance]")
   }
 }
 
-TEST_CASE("signal::bridge record_published_bundle tracks bundle state", "[signal][wrapper][bundle]")
+TEST_CASE("signal::bridge lets several people open sessions from one bundle", "[signal][wrapper][bundle]")
 {
   auto timestamp =
     std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-  auto db_path = (std::filesystem::path(radix_relay::platform::get_temp_directory())
-                  / ("test_record_bundle_" + std::to_string(timestamp) + ".db"))
-                   .string();
+  const auto db_path = [timestamp](const std::string &name) -> std::string {
+    return (std::filesystem::path(radix_relay::platform::get_temp_directory())
+            / ("test_shared_bundle_" + name + "_" + std::to_string(timestamp) + ".db"))
+      .string();
+  };
 
-  SECTION("Record bundle after publishing")
   {
-    {
-      auto wrapper = radix_relay::signal::bridge(db_path);
+    const auto bob = std::make_shared<radix_relay::signal::bridge>(db_path("bob"));
+    const auto announcement =
+      nlohmann::json::parse(bob->generate_prekey_bundle_announcement("test-0.1.0").announcement_json);
+    const auto bundle = announcement["content"].get<std::string>();
 
-      // Generate a bundle
-      auto bundle_info = wrapper.generate_prekey_bundle_announcement("test-0.1.0");
-      auto event = nlohmann::json::parse(bundle_info.announcement_json);
+    for (const std::string sender_name : { "alice", "carol" }) {
+      const auto sender = std::make_shared<radix_relay::signal::bridge>(db_path(sender_name));
+      const auto bob_rdx = sender->add_contact_and_establish_session_from_base64(bundle, "bob");
+      const std::string greeting = "Hello from " + sender_name;
 
-      // Verify we have the key IDs
-      CHECK(bundle_info.pre_key_id == 100);// 100 pre-keys initialized
-      CHECK(bundle_info.signed_pre_key_id == 1);
-      CHECK(bundle_info.kyber_pre_key_id == 1);
+      const auto received = radix_relay_test::unwrap_message(
+        *bob, sender->wrap_message(bob_rdx, std::vector<uint8_t>(greeting.begin(), greeting.end())));
 
-      // Simulate publishing to Nostr successfully
-      // Then record which bundle was published (using the actual key IDs from the bundle)
-      wrapper.record_published_bundle(
-        bundle_info.pre_key_id, bundle_info.signed_pre_key_id, bundle_info.kyber_pre_key_id);
-
-      // After recording, we should be able to check if republishing is needed
-      // (This will be implemented in Phase 4, but we're testing the recording part)
+      CHECK(received.sender_rdx == sender->get_node_fingerprint());
+      CHECK(std::string(received.plaintext.begin(), received.plaintext.end()) == greeting);
+      CHECK_FALSE(received.should_republish_bundle);
     }
-    std::filesystem::remove(db_path);
   }
+
+  for (const std::string name : { "alice", "bob", "carol" }) { std::filesystem::remove(db_path(name)); }
 }
 
 TEST_CASE("signal::bridge X3DH initial message from unknown sender", "[signal][wrapper][x3dh][unknown-sender]")
@@ -392,7 +391,7 @@ TEST_CASE("signal::bridge X3DH initial message from unknown sender", "[signal][w
       CHECK(decrypted_str == plaintext);
 
       // Assert: Pre-key was consumed (should republish bundle)
-      CHECK(result.should_republish_bundle);
+      CHECK_FALSE(result.should_republish_bundle);
 
       // Assert: Bob is now in Alice's contacts (one more than before)
       auto alice_contacts_after = alice->list_contacts();

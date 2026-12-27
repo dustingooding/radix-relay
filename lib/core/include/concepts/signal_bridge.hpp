@@ -24,10 +24,7 @@ concept signal_bridge = requires(T bridge,
   const std::string &content,
   const std::vector<uint8_t> &bytes,
   const std::string &subscription_id,
-  std::uint64_t since_timestamp,
-  std::uint32_t pre_key_id,
-  std::uint32_t signed_pre_key_id,
-  std::uint32_t kyber_pre_key_id) {
+  std::uint64_t since_timestamp) {
   // Identity and session management
   { bridge.get_node_fingerprint() } -> std::convertible_to<std::string>;
   { bridge.list_contacts() } -> std::convertible_to<std::vector<radix_relay::core::contact_info>>;
@@ -57,7 +54,6 @@ concept signal_bridge = requires(T bridge,
 
   // Key maintenance
   { bridge.perform_key_maintenance() } -> std::convertible_to<radix_relay::signal::key_maintenance_result>;
-  { bridge.record_published_bundle(pre_key_id, signed_pre_key_id, kyber_pre_key_id) } -> std::same_as<void>;
 };
 
 }// namespace radix_relay::concepts

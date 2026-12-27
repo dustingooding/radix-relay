@@ -1,7 +1,10 @@
 #include <async/async_queue.hpp>
 #include <boost/asio/cancellation_signal.hpp>
+#include <boost/asio/co_spawn.hpp>
+#include <boost/asio/detached.hpp>
 #include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/io_context.hpp>
+#include <chrono>
 #include <cli_utils/app_init.hpp>
 #include <cli_utils/cli_parser.hpp>
 #include <core/command_handler.hpp>
@@ -10,6 +13,7 @@
 #include <core/display_filter.hpp>
 #include <core/event_handler.hpp>
 #include <core/events.hpp>
+#include <core/periodic_event.hpp>
 #include <core/presentation_handler.hpp>
 #include <core/processor_runner.hpp>
 #include <core/standard_processor.hpp>
@@ -125,6 +129,11 @@ auto main(int argc, char **argv) -> int
       core::spawn_processor(io_context, connection_monitor_proc, cancel_slot, "connection_monitor_processor");
     auto display_filter_proc_state =
       core::spawn_processor(io_context, display_filter_proc, cancel_slot, "display_filter_processor");
+
+    constexpr auto key_maintenance_interval = std::chrono::hours(24);
+    boost::asio::co_spawn(*io_context,
+      core::push_periodically(std::weak_ptr(session_queue), core::events::maintain_keys{}, key_maintenance_interval),
+      boost::asio::detached);
 
     std::thread io_thread([&io_context]() -> void {
       spdlog::debug("io_context thread started");

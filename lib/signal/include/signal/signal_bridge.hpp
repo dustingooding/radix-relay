@@ -159,17 +159,6 @@ public:
   [[nodiscard]] auto perform_key_maintenance() const -> key_maintenance_result;
 
   /**
-   * @brief Records published prekey bundle to track used keys.
-   *
-   * @param pre_key_id One-time prekey ID
-   * @param signed_pre_key_id Signed prekey ID
-   * @param kyber_pre_key_id Kyber prekey ID
-   */
-  auto record_published_bundle(std::uint32_t pre_key_id,
-    std::uint32_t signed_pre_key_id,
-    std::uint32_t kyber_pre_key_id) const -> void;
-
-  /**
    * @brief Retrieves all conversations ordered by most recent message.
    *
    * @param include_archived Whether to include archived conversations

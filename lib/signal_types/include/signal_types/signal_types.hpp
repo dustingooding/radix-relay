@@ -30,7 +30,7 @@ struct received_message
   std::string sender_rdx;///< RDX fingerprint of the proven sender
   std::vector<uint8_t> plaintext;///< Decrypted message content
   std::uint64_t timestamp{};///< When the sender sent it (milliseconds since epoch)
-  bool should_republish_bundle{};///< Whether the message used up one of our prekeys
+  bool should_republish_bundle{};///< Whether the sender used a bundle that works only once
 };
 
 /**
@@ -39,7 +39,6 @@ struct received_message
 struct bundle_info
 {
   std::string announcement_json;///< JSON-formatted bundle announcement
-  std::uint32_t pre_key_id{};///< One-time prekey ID included in bundle
   std::uint32_t signed_pre_key_id{};///< Signed prekey ID included in bundle
   std::uint32_t kyber_pre_key_id{};///< Kyber PQ prekey ID included in bundle
 };

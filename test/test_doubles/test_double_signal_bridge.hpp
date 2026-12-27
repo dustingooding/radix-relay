@@ -53,7 +53,7 @@ struct test_double_signal_bridge
   auto unwrap_message(const std::string & /*event_json*/) const -> std::optional<radix_relay::signal::received_message>
   {
     called_methods.push_back("unwrap_message");
-    return std::nullopt;
+    return message_to_unwrap;
   }
 
   auto add_contact_and_establish_session_from_base64(const std::string & /*bundle*/,
@@ -76,7 +76,6 @@ struct test_double_signal_bridge
         "content": "test_bundle_content_base64",
         "sig": "test_signature"
       })",
-      .pre_key_id = 100,
       .signed_pre_key_id = 1,
       .kyber_pre_key_id = 1,
     };
@@ -147,13 +146,6 @@ struct test_double_signal_bridge
     return maintenance_result;
   }
 
-  auto record_published_bundle(std::uint32_t /*pre_key_id*/,
-    std::uint32_t /*signed_pre_key_id*/,
-    std::uint32_t /*kyber_pre_key_id*/) const -> void
-  {
-    called_methods.push_back("record_published_bundle");
-  }
-
   auto set_maintenance_result(radix_relay::signal::key_maintenance_result result) -> void
   {
     maintenance_result = result;
@@ -207,6 +199,7 @@ struct test_double_signal_bridge
     called_methods.push_back("delete_conversation");
   }
 
+  std::optional<radix_relay::signal::received_message> message_to_unwrap;
   mutable std::vector<radix_relay::signal::stored_message> messages_to_return;
   mutable std::vector<radix_relay::signal::conversation> conversations_to_return;
   mutable std::uint32_t unread_count_to_return = 0;
