@@ -3,12 +3,14 @@
 #include <async/async_queue.hpp>
 #include <concepts/transport_stream.hpp>
 #include <core/events.hpp>
+#include <core/reconnect_backoff.hpp>
 #include <core/uuid_generator.hpp>
 
 #include <boost/asio.hpp>
 #include <boost/asio/experimental/channel_error.hpp>
 #include <spdlog/spdlog.h>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -40,12 +42,15 @@ template<concepts::transport_stream WebSocketStream> struct transport
    * @param io_context Boost.Asio io_context for async operations
    * @param in_queue Queue for incoming transport commands
    * @param to_session_queue Queue for outgoing events to session orchestrator
+   * @param delays How long to wait before connecting again
    */
   transport(const std::shared_ptr<WebSocketStream> &websocket_stream,
     const std::shared_ptr<boost::asio::io_context> &io_context,
     const std::shared_ptr<async::async_queue<core::events::transport::in_t>> &in_queue,
-    const std::shared_ptr<async::async_queue<core::events::session_orchestrator::in_t>> &to_session_queue)
-    : ws_(websocket_stream), io_context_(io_context), in_queue_(in_queue), to_session_queue_(to_session_queue)
+    const std::shared_ptr<async::async_queue<core::events::session_orchestrator::in_t>> &to_session_queue,
+    core::reconnect_delays delays = {})
+    : ws_(websocket_stream), io_context_(io_context), in_queue_(in_queue), to_session_queue_(to_session_queue),
+      backoff_(delays), reconnect_timer_(*io_context)
   {}
 
   ~transport()
@@ -111,6 +116,11 @@ private:
   std::deque<core::events::transport::send> unsent_messages_;///< Oldest first; the first is being written
   std::uint64_t connection_id_{ 0 };///< Tells results of the current connection from those of earlier ones
 
+  std::string relay_url_;///< Relay of the last connect command
+  core::reconnect_backoff backoff_;
+  boost::asio::steady_timer reconnect_timer_;
+  std::chrono::steady_clock::time_point connected_at_;
+
   std::string host_;
   std::string port_;
   std::string path_;
@@ -132,14 +142,15 @@ private:
   {
     std::string addr_str(address);
 
+    if (addr_str.starts_with("ws://")) {
+      throw std::runtime_error("Insecure WebSocket (ws://) not supported. Use wss:// for security.");
+    }
+
     port_ = "443";
     path_ = "/";
 
     static constexpr size_t wss_prefix_length = 6;
 
-    if (addr_str.starts_with("ws://")) {
-      throw std::runtime_error("Insecure WebSocket (ws://) not supported. Use wss:// for security.");
-    }
     if (addr_str.starts_with("wss://")) {
       addr_str = addr_str.substr(wss_prefix_length);
       port_ = "443";
@@ -185,6 +196,8 @@ private:
       spdlog::warn("[transport] Connection lost: {}", error.message());
       abandon_connection("Connection lost");
       emit_event(core::events::transport::disconnected{ .type = core::events::transport_type::internet });
+      backoff_.connection_lasted(std::chrono::steady_clock::now() - connected_at_);
+      connect_later();
       return;
     }
 
@@ -221,7 +234,23 @@ private:
   }
 
   /**
+   * @brief Connects again after a delay, unless another command changes the connection first.
+   */
+  auto connect_later() -> void
+  {
+    const auto delay = backoff_.next_delay();
+    spdlog::info("[transport] Connecting to {} again in {} ms", relay_url_, delay.count());
+    reconnect_timer_.expires_after(delay);
+    reconnect_timer_.async_wait([this, connection_id = connection_id_](const boost::system::error_code &error) {
+      if (error or connection_id != connection_id_) { return; }
+      open_connection();
+    });
+  }
+
+  /**
    * @brief Handles a connect command by replacing any existing WebSocket connection.
+   *
+   * Stays connected to the relay until another connect or disconnect command.
    *
    * @param evt Connect event with relay URL
    */
@@ -237,14 +266,26 @@ private:
       return;
     }
 
+    relay_url_ = evt.url;
+    backoff_.reset();
+    open_connection();
+  }
+
+  /**
+   * @brief Connects to the current relay.
+   */
+  auto open_connection() -> void
+  {
+    reconnect_timer_.cancel();
     abandon_connection("Connection replaced");
     ws_->async_connect({ .host = host_, .port = port_, .path = path_ },
-      [this, connection_id = connection_id_, url = evt.url](
+      [this, connection_id = connection_id_, url = relay_url_](
         const boost::system::error_code &error_code, std::size_t /*bytes*/) {
         if (connection_id != connection_id_) { return; }
 
         if (not error_code) {
           connected_ = true;
+          connected_at_ = std::chrono::steady_clock::now();
           start_read();
           core::events::transport::connected connected_evt{ .url = url,
             .type = core::events::transport_type::internet };
@@ -254,6 +295,7 @@ private:
             .url = url, .error_message = error_code.message(), .type = core::events::transport_type::internet
           };
           emit_event(std::move(failed));
+          connect_later();
         }
       });
   }
@@ -307,6 +349,7 @@ private:
    */
   auto handle(const core::events::transport::disconnect & /*evt*/) -> void
   {
+    reconnect_timer_.cancel();
     abandon_connection("Disconnected");
     ws_->async_close(
       [this, connection_id = connection_id_](const boost::system::error_code & /*error*/, std::size_t /*bytes*/) {
