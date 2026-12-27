@@ -72,6 +72,7 @@ TEST_CASE("help command emits display_message event with available commands", "[
 
   const auto output = fixture.get_all_output();
   CHECK(output.find("Interactive Commands") != std::string::npos);
+  CHECK(output.find("/unpublish") != std::string::npos);
 }
 
 TEST_CASE("version command outputs version information", "[commands][visitor][simple]")

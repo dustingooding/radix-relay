@@ -213,6 +213,12 @@ struct bundle_published
   bool accepted{};///< Whether relay accepted the bundle
 };
 
+/// Notification of withdrawn bundle status
+struct bundle_withdrawn
+{
+  bool accepted{};///< Whether relay accepted the withdrawal
+};
+
 /// Notification of established subscription
 struct subscription_established
 {
@@ -330,8 +336,8 @@ template<typename T>
 concept PresentationEvent =
   std::same_as<T, message_received> or std::same_as<T, session_established>
   or std::same_as<T, bundle_announcement_received> or std::same_as<T, bundle_announcement_removed>
-  or std::same_as<T, message_sent> or std::same_as<T, bundle_published> or std::same_as<T, subscription_established>
-  or std::same_as<T, identities_listed>;
+  or std::same_as<T, message_sent> or std::same_as<T, bundle_published> or std::same_as<T, bundle_withdrawn>
+  or std::same_as<T, subscription_established> or std::same_as<T, identities_listed>;
 
 /// Variant type for presentation events
 using presentation_event_variant_t = std::variant<message_received,
@@ -340,6 +346,7 @@ using presentation_event_variant_t = std::variant<message_received,
   bundle_announcement_removed,
   message_sent,
   bundle_published,
+  bundle_withdrawn,
   subscription_established,
   identities_listed>;
 

@@ -245,11 +245,10 @@ private:
         try {
           auto ok_response =
             co_await self->tracker_->template async_track<nostr::protocol::ok>(event_id, self->request_timeout_);
-          self->emit_presentation_event(
-            core::events::bundle_published{ .event_id = event_id, .accepted = ok_response.accepted });
+          self->emit_presentation_event(core::events::bundle_withdrawn{ .accepted = ok_response.accepted });
         } catch (const std::exception &e) {
           spdlog::warn("[session_orchestrator] OK timeout for event: {} - {}", event_id, e.what());
-          self->emit_presentation_event(core::events::bundle_published{ .event_id = "", .accepted = false });
+          self->emit_presentation_event(core::events::bundle_withdrawn{ .accepted = false });
         }
       },
       boost::asio::detached);

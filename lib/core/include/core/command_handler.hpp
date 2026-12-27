@@ -67,6 +67,7 @@ auto make_command_handler(std::shared_ptr<Bridge> bridge,
         "  /sessions                     Show encrypted sessions\n"
         "  /status                       Show network status\n"
         "  /trust <peer> [alias]         Establish session with peer\n"
+        "  /unpublish                    Withdraw identity from network\n"
         "  /verify <peer>                Show safety numbers\n"
         "  /version                      Show version information\n"
         "  /quit                         Exit interactive mode\n");
