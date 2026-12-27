@@ -6,6 +6,8 @@
 #include <boost/asio.hpp>
 #include <boost/asio/experimental/channel_error.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <chrono>
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <spdlog/spdlog.h>
@@ -230,7 +232,16 @@ struct transport_fixture
   std::shared_ptr<async::async_queue<core::events::session_orchestrator::in_t>> out_queue{
     std::make_shared<async::async_queue<core::events::session_orchestrator::in_t>>(io_context)
   };
-  transport<stream_t> subject{ stream, io_context, in_queue, out_queue };
+  transport<stream_t> subject;
+
+  static constexpr core::reconnect_delays never_during_a_test{ .first = std::chrono::hours(1),
+    .longest = std::chrono::hours(1) };
+  static constexpr core::reconnect_delays almost_immediately{ .first = std::chrono::milliseconds(2),
+    .longest = std::chrono::milliseconds(2) };
+
+  explicit transport_fixture(core::reconnect_delays delays = never_during_a_test)
+    : subject(stream, io_context, in_queue, out_queue, delays)
+  {}
 
   auto process(const std::vector<core::events::transport::in_t> &commands) -> void
   {
@@ -238,8 +249,17 @@ struct transport_fixture
       in_queue->push(command);
       boost::asio::co_spawn(*io_context, subject.run_once(), boost::asio::detached);
     }
+    constexpr auto time_for_pending_work = std::chrono::milliseconds(100);
     io_context->restart();
-    io_context->run();
+    io_context->run_for(time_for_pending_work);
+  }
+
+  auto run_until_connection_attempts(std::size_t count) const -> void
+  {
+    constexpr auto patience = std::chrono::seconds(30);
+    const auto deadline = std::chrono::steady_clock::now() + patience;
+    io_context->restart();
+    while (stream->get_connections().size() < count and io_context->run_one_until(deadline) > 0) {}
   }
 
   template<typename Event> [[nodiscard]] auto pop() const -> std::optional<Event>
@@ -270,6 +290,102 @@ TEST_CASE("Transport reports a lost connection and refuses to send until reconne
 
   fixture.process({ send });
   CHECK(fixture.pop<core::events::transport::sent>().has_value());
+}
+
+TEST_CASE("Transport keeps trying to connect to a relay that refuses", "[nostr][transport][reconnect]")
+{
+  constexpr std::size_t attempts = 4;
+  transport_fixture fixture(transport_fixture::almost_immediately);
+
+  fixture.stream->set_connect_failure(true);
+  fixture.in_queue->push(core::events::transport::connect{ .url = "wss://relay.example:444/path" });
+  boost::asio::co_spawn(*fixture.io_context, fixture.subject.run_once(), boost::asio::detached);
+  fixture.run_until_connection_attempts(attempts - 1);
+  fixture.stream->set_connect_failure(false);
+  fixture.process({});
+
+  const auto &connections = fixture.stream->get_connections();
+  REQUIRE(connections.size() >= attempts - 1);
+  CHECK(connections.back().host == "relay.example");
+  CHECK(connections.back().port == "444");
+  CHECK(connections.back().path == "/path");
+  CHECK(fixture.stream->is_connected());
+}
+
+TEST_CASE("Transport connects again after losing the connection", "[nostr][transport][reconnect]")
+{
+  transport_fixture fixture(transport_fixture::almost_immediately);
+
+  fixture.stream->set_read_failure(true);
+  fixture.in_queue->push(core::events::transport::connect{ .url = "wss://relay.damus.io" });
+  boost::asio::co_spawn(*fixture.io_context, fixture.subject.run_once(), boost::asio::detached);
+  fixture.run_until_connection_attempts(2);
+
+  CHECK(fixture.stream->get_connections().size() == 2);
+  CHECK(fixture.pop<core::events::transport::connected>().has_value());
+  CHECK(fixture.pop<core::events::transport::disconnected>().has_value());
+}
+
+TEST_CASE("Transport stops trying to connect after a disconnect command", "[nostr][transport][reconnect]")
+{
+  transport_fixture fixture(transport_fixture::almost_immediately);
+
+  fixture.stream->set_connect_failure(true);
+  fixture.in_queue->push(core::events::transport::connect{ .url = "wss://relay.damus.io" });
+  boost::asio::co_spawn(*fixture.io_context, fixture.subject.run_once(), boost::asio::detached);
+  fixture.run_until_connection_attempts(2);
+  fixture.in_queue->push(core::events::transport::disconnect{});
+  boost::asio::co_spawn(*fixture.io_context, fixture.subject.run_once(), boost::asio::detached);
+  fixture.process({});
+
+  const auto attempts = fixture.stream->get_connections().size();
+  CHECK(attempts >= 2);
+  fixture.process({});
+  CHECK(fixture.stream->get_connections().size() == attempts);
+}
+
+TEST_CASE("Transport tries only the newest relay", "[nostr][transport][reconnect]")
+{
+  transport_fixture fixture(transport_fixture::almost_immediately);
+
+  fixture.stream->set_connect_failure(true);
+  fixture.process({ core::events::transport::connect{ .url = "wss://old.example" } });
+  fixture.process({ core::events::transport::connect{ .url = "wss://new.example" } });
+  const auto attempts = fixture.stream->get_connections().size();
+  fixture.process({});
+
+  const auto &connections = fixture.stream->get_connections();
+  REQUIRE(connections.size() > attempts);
+  for (auto attempt = attempts; attempt < connections.size(); ++attempt) {
+    CHECK(connections.at(attempt).host == "new.example");
+  }
+}
+
+TEST_CASE("Transport does not retry an address that it does not support", "[nostr][transport][reconnect]")
+{
+  transport_fixture fixture(transport_fixture::almost_immediately);
+
+  fixture.process({ core::events::transport::connect{ .url = "ws://relay.damus.io" } });
+
+  CHECK(fixture.pop<core::events::transport::connect_failed>().has_value());
+  CHECK(fixture.stream->get_connections().empty());
+}
+
+TEST_CASE("Transport keeps retrying the current relay after an unsupported address", "[nostr][transport][reconnect]")
+{
+  transport_fixture fixture(transport_fixture::almost_immediately);
+
+  fixture.stream->set_connect_failure(true);
+  fixture.process({ core::events::transport::connect{ .url = "wss://relay.example:444/path" } });
+  fixture.process({ core::events::transport::connect{ .url = "ws://unsupported.example" } });
+  const auto attempts = fixture.stream->get_connections().size();
+  fixture.process({});
+
+  const auto &connections = fixture.stream->get_connections();
+  REQUIRE(connections.size() > attempts);
+  CHECK(connections.back().host == "relay.example");
+  CHECK(connections.back().port == "444");
+  CHECK(connections.back().path == "/path");
 }
 
 TEST_CASE("Transport delivers a long message in one piece", "[nostr][transport][receive]")
