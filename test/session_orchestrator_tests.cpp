@@ -3,6 +3,7 @@
 #include <async/async_queue.hpp>
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
+#include <chrono>
 #include <core/events.hpp>
 #include <ctime>
 #include <filesystem>
@@ -41,10 +42,10 @@ template<typename Bridge> struct orchestrator_fixture
   std::shared_ptr<radix_relay::nostr::session_orchestrator<Bridge, radix_relay::nostr::request_tracker>> orchestrator;
   std::string db_path;
 
-  explicit orchestrator_fixture(std::string path = "") : db_path(std::move(path))
+  explicit orchestrator_fixture(std::string path = "",
+    std::chrono::milliseconds request_timeout = std::chrono::milliseconds(100))
+    : db_path(std::move(path))
   {
-    constexpr auto short_timeout{ 100 };
-
     if (not db_path.empty()) { std::filesystem::remove(db_path); }
 
     io_context = std::make_shared<boost::asio::io_context>();
@@ -68,7 +69,7 @@ template<typename Bridge> struct orchestrator_fixture
         transport_out_queue,
         presentation_out_queue,
         connection_monitor_out_queue,
-        std::chrono::milliseconds(short_timeout));
+        request_timeout);
   }
 
   // NOLINTNEXTLINE(bugprone-exception-escape)
@@ -951,19 +952,16 @@ TEST_CASE("session_orchestrator includes since filter when subscribing to messag
   }
 }
 
-TEST_CASE("session_orchestrator records a message sync only after the relay delivers all stored events",
+TEST_CASE("session_orchestrator records a message sync when the relay has delivered all stored events",
   "[session_orchestrator][subscribe][since]")
 {
-  const test_double_fixture_t fixture;
-  const auto run = [&fixture]() -> void {
-    fixture.io_context->restart();
-    fixture.io_context->poll();
-  };
+  // Long enough that a slow machine cannot reach it before the relay's answer is processed
+  const test_double_fixture_t fixture{ "", std::chrono::minutes(1) };
 
   const auto before = static_cast<std::uint64_t>(std::time(nullptr));
   fixture.in_queue->push(events::subscribe_messages{});
   boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
-  run();
+  fixture.io_context->poll();
 
   CHECK_FALSE(fixture.bridge->was_called("record_messages_synced"));
 
@@ -972,26 +970,29 @@ TEST_CASE("session_orchestrator records a message sync only after the relay deli
   if (transport_cmd.has_value()) {
     const auto &send_cmd = std::get<core::events::transport::send>(*transport_cmd);
     const auto subscription_id = nlohmann::json::parse(bytes_to_string(send_cmd.bytes))[1].get<std::string>();
+    const auto eose = nlohmann::json::array({ "EOSE", subscription_id }).dump();
 
-    SECTION("sync is recorded when stored events end")
-    {
-      const auto eose = nlohmann::json::array({ "EOSE", subscription_id }).dump();
-      fixture.in_queue->push(core::events::transport::bytes_received{ .bytes = string_to_bytes(eose) });
-      boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
-      run();
+    fixture.in_queue->push(core::events::transport::bytes_received{ .bytes = string_to_bytes(eose) });
+    boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
+    fixture.io_context->restart();
+    fixture.io_context->run();
 
-      CHECK(fixture.bridge->messages_synced_at >= before);
-      CHECK(fixture.bridge->messages_synced_at <= static_cast<std::uint64_t>(std::time(nullptr)));
-    }
-
-    SECTION("sync is not recorded when the relay does not finish in time")
-    {
-      fixture.io_context->restart();
-      fixture.io_context->run();
-
-      CHECK_FALSE(fixture.bridge->was_called("record_messages_synced"));
-    }
+    CHECK(fixture.bridge->messages_synced_at >= before);
+    CHECK(fixture.bridge->messages_synced_at <= static_cast<std::uint64_t>(std::time(nullptr)));
   }
+}
+
+TEST_CASE("session_orchestrator does not record a message sync when the relay does not finish in time",
+  "[session_orchestrator][subscribe][since]")
+{
+  const test_double_fixture_t fixture;
+
+  fixture.in_queue->push(events::subscribe_messages{});
+  boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
+  fixture.io_context->run();
+
+  CHECK(fixture.bridge->was_called("create_subscription_for_self"));
+  CHECK_FALSE(fixture.bridge->was_called("record_messages_synced"));
 }
 
 TEST_CASE("received encrypted message produces message_received event with correct sender identification",
