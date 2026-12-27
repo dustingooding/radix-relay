@@ -116,6 +116,17 @@ TEST_CASE("Presentation handler formats bundle_published event", "[presentation_
   CHECK(output.find("published") != std::string::npos);
 }
 
+TEST_CASE("Presentation handler tells whether the bundle was withdrawn", "[presentation_handler]")
+{
+  const presentation_handler_fixture accepted;
+  accepted.handler.handle(radix_relay::core::events::bundle_withdrawn{ .accepted = true });
+  CHECK(accepted.get_all_output() == "Identity bundle withdrawn\n");
+
+  const presentation_handler_fixture failed;
+  failed.handler.handle(radix_relay::core::events::bundle_withdrawn{ .accepted = false });
+  CHECK(failed.get_all_output() == "Failed to withdraw identity bundle\n");
+}
+
 TEST_CASE("Presentation handler logs subscription_established via spdlog only", "[presentation_handler]")
 {
   const radix_relay::core::events::subscription_established evt{ .subscription_id = "sub123" };

@@ -84,7 +84,15 @@ struct test_double_signal_bridge
   auto generate_empty_bundle_announcement(const std::string & /*version*/) const -> std::string
   {
     called_methods.push_back("generate_empty_bundle_announcement");
-    return "{}";
+    return R"({
+      "id": "test_empty_bundle_event_id",
+      "pubkey": "test_pubkey",
+      "created_at": 1234567890,
+      "kind": 30078,
+      "tags": [["d", "radix_prekey_bundle_v1"]],
+      "content": "",
+      "sig": "test_signature"
+    })";
   }
 
   auto extract_rdx_from_bundle_base64(const std::string & /*bundle_base64*/) const -> std::string

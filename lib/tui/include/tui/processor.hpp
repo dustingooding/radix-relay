@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <async/async_queue.hpp>
 #include <atomic>
+#include <chrono>
 #include <concepts/signal_bridge.hpp>
 #include <core/events.hpp>
 #include <core/overload.hpp>
@@ -52,7 +53,7 @@ template<concepts::signal_bridge Bridge> struct processor
   /**
    * @brief Runs the interactive REPL loop.
    *
-   * Starts message polling thread and processes user input until quit command.
+   * Processes user input until quit command, and shows messages while waiting for it.
    */
   auto run() -> void
   {
@@ -68,10 +69,7 @@ template<concepts::signal_bridge Bridge> struct processor
     running_.store(true);
 
     while (running_.load()) {
-      // Process any pending UI events before showing the prompt
-      while (auto event = ui_event_queue_->try_pop()) { process_ui_event(*event); }
-
-      const char *input = rx_.input(prompt_);
+      const char *input = read_input();
 
       if (input == nullptr) {
         running_.store(false);
@@ -93,19 +91,7 @@ template<concepts::signal_bridge Bridge> struct processor
 
       rx_.history_add(command);
       process_command(command);
-
-      // Poll for UI events with timeout to allow pipeline to process
-      constexpr auto max_wait_ms = 100;
-      constexpr auto poll_interval_ms = 5;
-      for (int waited = 0; waited < max_wait_ms; waited += poll_interval_ms) {
-        if (auto event = ui_event_queue_->try_pop()) {
-          // Found an event, process it and all other pending events
-          process_ui_event(*event);
-          while (auto next_event = ui_event_queue_->try_pop()) { process_ui_event(*next_event); }
-          break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(poll_interval_ms));
-      }
+      wait_for_answer();
     }
 
     stop();
@@ -113,14 +99,9 @@ template<concepts::signal_bridge Bridge> struct processor
   }
 
   /**
-   * @brief Stops the TUI processor and message polling thread.
+   * @brief Stops the TUI processor after the current input.
    */
-  auto stop() -> void
-  {
-    if (running_.exchange(false)) {
-      if (message_poller_.joinable()) { message_poller_.join(); }
-    }
-  }
+  auto stop() -> void { running_.store(false); }
 
   /**
    * @brief Returns the current network mode.
@@ -201,6 +182,55 @@ private:
   }
 
   /**
+   * @brief Waits for a line of input, and shows new messages above it in the meantime.
+   *
+   * @return Entered line, or nullptr at the end of the input
+   */
+  auto read_input() -> const char *
+  {
+    show_pending_events();
+
+    const auto prompt = prompt_;
+    std::atomic<bool> waiting_for_input{ true };
+    std::thread message_poller([this, &waiting_for_input] {
+      while (waiting_for_input.load()) {
+        // Waiting first gives Replxx time to start, because it ignores prompt changes before that
+        std::this_thread::sleep_for(std::chrono::milliseconds(message_poll_interval_ms));
+        show_pending_events();
+      }
+    });
+
+    const char *input = rx_.input(prompt);
+
+    waiting_for_input.store(false);
+    message_poller.join();
+    return input;
+  }
+
+  /**
+   * @brief Gives a command a moment to answer, so that the answer comes before the next prompt.
+   *
+   * With piped input it is also the only chance to show the answer.
+   */
+  auto wait_for_answer() const -> void
+  {
+    constexpr auto patience = std::chrono::milliseconds(100);
+    constexpr auto poll_interval = std::chrono::milliseconds(5);
+    const auto deadline = std::chrono::steady_clock::now() + patience;
+    while (ui_event_queue_->empty() and std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(poll_interval);
+    }
+  }
+
+  /**
+   * @brief Processes all UI events that are waiting in the queue.
+   */
+  auto show_pending_events() -> void
+  {
+    while (const auto event = ui_event_queue_->try_pop()) { process_ui_event(*event); }
+  }
+
+  /**
    * @brief Displays a message in the TUI.
    *
    * @param message Message text to display
@@ -250,6 +280,7 @@ private:
     } else {
       prompt_ = std::string(GREEN) + "[⇌] " + RESET;
     }
+    rx_.set_prompt(prompt_);
   }
 
   /**
@@ -279,7 +310,6 @@ private:
   std::shared_ptr<async::async_queue<core::events::ui_event_t>> ui_event_queue_;
 
   std::atomic<bool> running_{ false };
-  std::thread message_poller_;
   replxx::Replxx rx_;
   std::string prompt_;
   std::optional<std::string> active_chat_context_;

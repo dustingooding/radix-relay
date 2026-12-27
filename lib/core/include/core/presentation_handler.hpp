@@ -135,6 +135,20 @@ struct presentation_handler
   }
 
   /**
+   * @brief Handles a bundle withdrawn event.
+   *
+   * @param evt Bundle withdrawn event
+   */
+  auto handle(const events::bundle_withdrawn &evt) const -> void
+  {
+    emit(events::display_message::source::bundle_announcement,
+      std::nullopt,
+      platform::current_timestamp_ms(),
+      "{}\n",
+      evt.accepted ? "Identity bundle withdrawn" : "Failed to withdraw identity bundle");
+  }
+
+  /**
    * @brief Handles a subscription established event.
    *
    * @param evt Subscription established event

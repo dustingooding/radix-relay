@@ -229,6 +229,19 @@ TEST_CASE("Queue-based session_orchestrator processes publish_identity command",
   CHECK(fixture.transport_out_queue->size() == 1);
 }
 
+TEST_CASE("session_orchestrator reports the result of withdrawing the bundle", "[core][session_orchestrator][queue]")
+{
+  const test_double_fixture_t fixture;
+
+  fixture.in_queue->push(events::unpublish_identity{});
+  boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
+  fixture.io_context->run();
+
+  const auto result = fixture.presentation_out_queue->try_pop();
+  REQUIRE(result.has_value());
+  if (result.has_value()) { CHECK(std::holds_alternative<events::bundle_withdrawn>(*result)); }
+}
+
 TEST_CASE("Queue-based session_orchestrator processes trust command", "[core][session_orchestrator][queue]")
 {
   const test_double_fixture_t fixture;
