@@ -10,12 +10,14 @@
 #include <spdlog/spdlog.h>
 
 #include <cstddef>
+#include <cstdint>
+#include <deque>
 #include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <unordered_map>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -104,9 +106,10 @@ private:
   std::shared_ptr<boost::asio::io_context> io_context_;
   std::shared_ptr<async::async_queue<core::events::transport::in_t>> in_queue_;
   std::shared_ptr<async::async_queue<core::events::session_orchestrator::in_t>> to_session_queue_;
-  static constexpr size_t read_buffer_size = 8192;
-  std::array<std::byte, read_buffer_size> read_buffer_{};
-  std::unordered_map<std::string, std::vector<std::byte>> pending_sends_;
+  static constexpr std::size_t max_message_size = 1024UL * 1024UL;
+  std::vector<std::byte> read_buffer_ = std::vector<std::byte>(max_message_size);
+  std::deque<core::events::transport::send> unsent_messages_;///< Oldest first; the first is being written
+  std::uint64_t connection_id_{ 0 };///< Tells results of the current connection from those of earlier ones
 
   std::string host_;
   std::string port_;
@@ -164,9 +167,9 @@ private:
    */
   auto start_read() -> void
   {
-    ws_->async_read(
-      boost::asio::buffer(read_buffer_), [this](const boost::system::error_code &error, std::size_t bytes_transferred) {
-        process_read(error, bytes_transferred);
+    ws_->async_read(boost::asio::buffer(read_buffer_),
+      [this, connection_id = connection_id_](const boost::system::error_code &error, std::size_t bytes_transferred) {
+        if (connection_id == connection_id_) { process_read(error, bytes_transferred); }
       });
   }
 
@@ -178,25 +181,51 @@ private:
    */
   auto process_read(const boost::system::error_code &error, std::size_t bytes_transferred) -> void
   {
-    if (not error and bytes_transferred > 0) {
+    if (error) {
+      spdlog::warn("[transport] Connection lost: {}", error.message());
+      abandon_connection("Connection lost");
+      emit_event(core::events::transport::disconnected{ .type = core::events::transport_type::internet });
+      return;
+    }
+
+    if (bytes_transferred > 0) {
       std::vector<std::byte> bytes(
         read_buffer_.begin(), read_buffer_.begin() + static_cast<std::ptrdiff_t>(bytes_transferred));
-
-      core::events::transport::bytes_received evt{ .bytes = bytes };
-      emit_event(std::move(evt));
-
-      start_read();
-    } else {
-      connected_ = false;
+      emit_event(core::events::transport::bytes_received{ .bytes = std::move(bytes) });
     }
+    start_read();
   }
 
   /**
-   * @brief Handles a connect command by establishing WebSocket connection.
+   * @brief Fails unsent messages and ignores everything the current connection still reports.
+   *
+   * @param reason Error message for the unsent messages
+   */
+  auto abandon_connection(const std::string &reason) -> void
+  {
+    ++connection_id_;
+    connected_ = false;
+    for (const auto &message : std::exchange(unsent_messages_, {})) { emit_send_failed(message.message_id, reason); }
+  }
+
+  /**
+   * @brief Emits a send failure event.
+   *
+   * @param message_id ID of the message that was not sent
+   * @param reason Error message
+   */
+  auto emit_send_failed(const std::string &message_id, const std::string &reason) -> void
+  {
+    emit_event(core::events::transport::send_failed{
+      .message_id = message_id, .error_message = reason, .type = core::events::transport_type::internet });
+  }
+
+  /**
+   * @brief Handles a connect command by replacing any existing WebSocket connection.
    *
    * @param evt Connect event with relay URL
    */
-  auto handle(const core::events::transport::connect &evt) noexcept -> void
+  auto handle(const core::events::transport::connect &evt) -> void
   {
     try {
       parse_url(evt.url);
@@ -208,8 +237,12 @@ private:
       return;
     }
 
+    abandon_connection("Connection replaced");
     ws_->async_connect({ .host = host_, .port = port_, .path = path_ },
-      [this, url = evt.url](const boost::system::error_code &error_code, std::size_t /*bytes*/) {
+      [this, connection_id = connection_id_, url = evt.url](
+        const boost::system::error_code &error_code, std::size_t /*bytes*/) {
+        if (connection_id != connection_id_) { return; }
+
         if (not error_code) {
           connected_ = true;
           start_read();
@@ -230,43 +263,40 @@ private:
    *
    * @param evt Send event with message ID and data bytes
    */
-  auto handle(const core::events::transport::send &evt) noexcept -> void
+  auto handle(const core::events::transport::send &evt) -> void
   {
     if (not connected_) {
-      core::events::transport::send_failed failed{
-        .message_id = evt.message_id, .error_message = "Not connected", .type = core::events::transport_type::internet
-      };
-      emit_event(std::move(failed));
+      emit_send_failed(evt.message_id, "Not connected");
       return;
     }
 
-    std::shared_ptr<std::vector<std::byte>> data;
-    try {
-      data = std::make_shared<std::vector<std::byte>>(evt.bytes);
-    } catch (const std::bad_alloc &e) {
-      core::events::transport::send_failed failed{
-        .message_id = evt.message_id, .error_message = e.what(), .type = core::events::transport_type::internet
-      };
-      emit_event(std::move(failed));
-      return;
-    }
+    unsent_messages_.push_back(evt);
+    if (unsent_messages_.size() == 1) { write_next_message(); }
+  }
 
-    auto message_id = evt.message_id;
+  /**
+   * @brief Writes the oldest unsent message. The WebSocket allows only one write at a time.
+   */
+  auto write_next_message() -> void
+  {
+    const auto data = std::make_shared<const std::vector<std::byte>>(unsent_messages_.front().bytes);
 
     ws_->async_write(std::span<const std::byte>(*data),
-      [this, data, message_id](const boost::system::error_code &error, std::size_t bytes_transferred) {
+      [this, connection_id = connection_id_, data](
+        const boost::system::error_code &error, std::size_t bytes_transferred) {
+        if (connection_id != connection_id_) { return; }
+
+        const auto message_id = unsent_messages_.front().message_id;
+        unsent_messages_.pop_front();
         if (error) {
           spdlog::error("[transport] Write failed: {} (attempted {} bytes)", error.message(), data->size());
-          core::events::transport::send_failed failed{
-            .message_id = message_id, .error_message = error.message(), .type = core::events::transport_type::internet
-          };
-          emit_event(std::move(failed));
+          emit_send_failed(message_id, error.message());
         } else {
           spdlog::trace("[transport] Wrote {} bytes", bytes_transferred);
-          core::events::transport::sent sent_evt{ .message_id = message_id,
-            .type = core::events::transport_type::internet };
-          emit_event(std::move(sent_evt));
+          emit_event(
+            core::events::transport::sent{ .message_id = message_id, .type = core::events::transport_type::internet });
         }
+        if (not unsent_messages_.empty()) { write_next_message(); }
       });
   }
 
@@ -275,18 +305,14 @@ private:
    *
    * @param evt Disconnect event
    */
-  auto handle(const core::events::transport::disconnect & /*evt*/) noexcept -> void
+  auto handle(const core::events::transport::disconnect & /*evt*/) -> void
   {
-    if (connected_) {
-      connected_ = false;
-      ws_->async_close([this](const boost::system::error_code & /*error*/, std::size_t /*bytes*/) {
-        core::events::transport::disconnected evt{ .type = core::events::transport_type::internet };
-        emit_event(evt);
+    abandon_connection("Disconnected");
+    ws_->async_close(
+      [this, connection_id = connection_id_](const boost::system::error_code & /*error*/, std::size_t /*bytes*/) {
+        if (connection_id != connection_id_) { return; }
+        emit_event(core::events::transport::disconnected{ .type = core::events::transport_type::internet });
       });
-    } else {
-      core::events::transport::disconnected evt{ .type = core::events::transport_type::internet };
-      emit_event(evt);
-    }
   }
 };
 

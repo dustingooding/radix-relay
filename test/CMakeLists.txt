@@ -89,7 +89,10 @@ add_catch_test(NAME gui_processor_tests SOURCES gui_processor_tests.cpp LIBS rad
 add_catch_test(NAME gui_contact_list_tests SOURCES gui_contact_list_tests.cpp LIBS radix_relay::signal;radix_relay::gui)
 add_catch_test(NAME tui_processor_tests SOURCES tui_processor_tests.cpp LIBS radix_relay::signal;radix_relay::tui)
 
+add_catch_test(NAME websocket_stream_tests SOURCES websocket_stream_tests.cpp LIBS radix_relay::nostr;radix_relay::transport)
+
 if(MSVC)
+  target_compile_options(websocket_stream_tests PRIVATE /bigobj)
   target_compile_options(session_orchestrator_tests PRIVATE /bigobj)
 endif()
 

@@ -50,6 +50,7 @@ public:
 
   [[nodiscard]] auto get_connections() const -> const std::vector<connection_record> & { return connections_; }
   [[nodiscard]] auto get_writes() const -> const std::vector<write_record> & { return writes_; }
+  [[nodiscard]] auto had_overlapping_writes() const -> bool { return had_overlapping_writes_; }
   [[nodiscard]] auto is_connected() const -> bool { return connected_; }
 
   auto reset() -> void
@@ -85,8 +86,11 @@ public:
   {
     writes_.push_back({ std::vector<std::byte>(data.begin(), data.end()) });
 
+    had_overlapping_writes_ = had_overlapping_writes_ or is_writing_;
+    is_writing_ = true;
     const auto bytes = data.size();
     boost::asio::post(*io_context_, [this, bytes, handler = std::move(handler)]() {
+      is_writing_ = false;
       if (should_fail_write_) {
         handler(boost::asio::error::broken_pipe, 0);
       } else {
@@ -151,6 +155,9 @@ private:
   bool should_fail_write_{ false };
   bool should_fail_read_{ false };
   bool should_fail_close_{ false };
+
+  bool is_writing_{ false };
+  bool had_overlapping_writes_{ false };
 
   std::vector<connection_record> connections_;
   std::vector<write_record> writes_;
