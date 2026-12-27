@@ -62,7 +62,7 @@ if (( ${#cpp_files[@]} > 0 )); then
     echo "Running clang-tidy on ${#tidy_sources[@]} sources"
     # run-clang-tidy treats file arguments as regular expressions
     mapfile -t tidy_patterns < <(printf '%s\n' "${tidy_sources[@]}" | sed -E 's/[][\.+*?(){}|^$]/\\&/g; s/^/^/; s/$/$/')
-    run-clang-tidy -quiet -p "$build_dir" -warnings-as-errors='*' \
+    run-clang-tidy -quiet -j "${LINT_JOBS:-$(nproc)}" -p "$build_dir" -warnings-as-errors='*' \
       -extra-arg=-Wno-unknown-warning-option \
       -extra-arg=-Wno-ignored-optimization-argument \
       -extra-arg=-Wno-unused-command-line-argument \
