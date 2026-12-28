@@ -194,7 +194,7 @@ jobs:
           opencppcoverage: true
 
       - name: Setup Rust
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+        uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           toolchain: stable
           components: clippy, rustfmt
