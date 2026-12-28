@@ -131,6 +131,11 @@ struct maintain_keys
 {
 };
 
+/// Publish all messages again that no relay has accepted
+struct retry_messages
+{
+};
+
 /// Subscribe to encrypted messages for this node
 struct subscribe_messages
 {
@@ -203,7 +208,15 @@ struct message_sent
 {
   std::string peer;///< RDX fingerprint of recipient
   std::string event_id;///< Nostr event ID
-  bool accepted{};///< Whether relay accepted the message
+  bool accepted{};///< Whether relay accepted the message. If not, it is given up.
+  std::string peer_alias{};///< Alias of recipient (if known)
+};
+
+/// Notification that no relay has accepted a message yet
+struct message_waiting
+{
+  std::string peer;///< RDX fingerprint of recipient
+  std::string peer_alias{};///< Alias of recipient (if known)
 };
 
 /// Notification of published bundle status
@@ -336,8 +349,9 @@ template<typename T>
 concept PresentationEvent =
   std::same_as<T, message_received> or std::same_as<T, session_established>
   or std::same_as<T, bundle_announcement_received> or std::same_as<T, bundle_announcement_removed>
-  or std::same_as<T, message_sent> or std::same_as<T, bundle_published> or std::same_as<T, bundle_withdrawn>
-  or std::same_as<T, subscription_established> or std::same_as<T, identities_listed>;
+  or std::same_as<T, message_sent> or std::same_as<T, message_waiting> or std::same_as<T, bundle_published>
+  or std::same_as<T, bundle_withdrawn> or std::same_as<T, subscription_established>
+  or std::same_as<T, identities_listed>;
 
 /// Variant type for presentation events
 using presentation_event_variant_t = std::variant<message_received,
@@ -345,6 +359,7 @@ using presentation_event_variant_t = std::variant<message_received,
   bundle_announcement_received,
   bundle_announcement_removed,
   message_sent,
+  message_waiting,
   bundle_published,
   bundle_withdrawn,
   subscription_established,
@@ -377,6 +392,7 @@ namespace session_orchestrator {
     subscribe_messages,
     list_identities,
     maintain_keys,
+    retry_messages,
     connect,
     transport::bytes_received,
     transport::connected,

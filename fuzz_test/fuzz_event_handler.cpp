@@ -29,9 +29,13 @@ struct noop_bridge
     };
   }
 
-  static auto wrap_message(const std::string & /*rdx*/, const std::vector<uint8_t> & /*bytes*/) -> std::string
+  static auto queue_message(const std::string & /*peer*/, const std::vector<uint8_t> & /*bytes*/) -> void {}
+
+  static auto prepare_messages() -> radix_relay::signal::prepared_messages { return {}; }
+
+  static auto record_message_accepted(const std::string & /*event_id*/) -> std::optional<std::string>
   {
-    return "{}";
+    return std::nullopt;
   }
 
   static auto unwrap_message(const std::string & /*event_json*/) -> std::optional<radix_relay::signal::received_message>

@@ -28,11 +28,33 @@ auto bridge::list_contacts() const -> std::vector<core::contact_info>
   return result;
 }
 
-auto bridge::wrap_message(const std::string &rdx, const std::vector<uint8_t> &bytes) const -> std::string
+auto bridge::queue_message(const std::string &peer, const std::vector<uint8_t> &bytes) const -> void
 {
-  auto event_json =
-    radix_relay::wrap_message(*bridge_, rdx.c_str(), rust::Slice<const uint8_t>{ bytes.data(), bytes.size() });
-  return std::string(event_json);
+  radix_relay::queue_message(*bridge_, peer.c_str(), rust::Slice<const uint8_t>{ bytes.data(), bytes.size() });
+}
+
+auto bridge::prepare_messages() const -> prepared_messages
+{
+  const auto prepared = radix_relay::prepare_messages(*bridge_);
+  prepared_messages result;
+
+  std::ranges::transform(prepared.ready, std::back_inserter(result.ready), [](const auto &message) -> auto {
+    return outgoing_message{ .peer_rdx = std::string(message.peer_rdx),
+      .event_id = std::string(message.event_id),
+      .event_json = std::string(message.event_json) };
+  });
+  std::ranges::transform(prepared.failed, std::back_inserter(result.failed), [](const auto &message) -> auto {
+    return failed_message{ .peer_rdx = std::string(message.peer_rdx), .reason = std::string(message.reason) };
+  });
+
+  return result;
+}
+
+auto bridge::record_message_accepted(const std::string &event_id) const -> std::optional<std::string>
+{
+  const auto peer_rdx = radix_relay::record_message_accepted(*bridge_, event_id.c_str());
+  if (peer_rdx.empty()) { return std::nullopt; }
+  return std::string(peer_rdx);
 }
 
 auto bridge::unwrap_message(const std::string &event_json) const -> std::optional<received_message>

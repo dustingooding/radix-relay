@@ -20,7 +20,8 @@ struct test_double_signal_bridge
   mutable std::string accepted_bundle_id;
   bool bundle_needs_publication = false;
   std::string alias_error;///< Makes assign_contact_alias throw unless empty
-  std::string wrap_error;///< Makes wrap_message throw unless empty
+  std::string queue_error;///< Makes queue_message throw unless empty
+  mutable radix_relay::signal::prepared_messages messages_to_prepare;
 
   auto get_node_fingerprint() const -> std::string
   {
@@ -48,11 +49,35 @@ struct test_double_signal_bridge
 
   auto clear_calls() -> void { called_methods.clear(); }
 
-  auto wrap_message(const std::string & /*rdx*/, const std::vector<uint8_t> & /*bytes*/) const -> std::string
+  /// Queued messages get the event IDs "message-1", "message-2" and so on
+  auto queue_message(const std::string &peer, const std::vector<uint8_t> & /*bytes*/) const -> void
   {
-    called_methods.push_back("wrap_message");
-    if (not wrap_error.empty()) { throw std::runtime_error(wrap_error); }
-    return R"({"id":"test_id","pubkey":"throwaway","created_at":1,"kind":1059,"tags":[],"content":"","sig":""})";
+    called_methods.push_back("queue_message");
+    if (not queue_error.empty()) { throw std::runtime_error(queue_error); }
+    const auto event_id = "message-" + std::to_string(call_count("queue_message"));
+    messages_to_prepare.ready.push_back({ .peer_rdx = peer,
+      .event_id = event_id,
+      .event_json = R"({"id":")" + event_id + R"(","kind":1059,"tags":[],"content":""})" });
+  }
+
+  auto prepare_messages() const -> radix_relay::signal::prepared_messages
+  {
+    called_methods.push_back("prepare_messages");
+    auto prepared = messages_to_prepare;
+    messages_to_prepare.failed.clear();
+    return prepared;
+  }
+
+  auto record_message_accepted(const std::string &event_id) const -> std::optional<std::string>
+  {
+    called_methods.push_back("record_message_accepted");
+    auto &ready = messages_to_prepare.ready;
+    const auto message = std::find_if(
+      ready.begin(), ready.end(), [&event_id](const auto &candidate) { return candidate.event_id == event_id; });
+    if (message == ready.end()) { return std::nullopt; }
+    auto peer_rdx = message->peer_rdx;
+    ready.erase(message);
+    return peer_rdx;
   }
 
   auto unwrap_message(const std::string & /*event_json*/) const -> std::optional<radix_relay::signal::received_message>

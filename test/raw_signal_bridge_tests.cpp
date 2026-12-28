@@ -105,8 +105,8 @@ TEST_CASE("SignalBridge CXX Integration", "[signal][cxx]")
       std::string plaintext = "Hello Bob! This is Alice using SignalBridge from C++.";
       std::vector<uint8_t> plaintext_bytes(plaintext.begin(), plaintext.end());
 
-      auto event_json =
-        radix_relay::wrap_message(*alice, bob_rdx.c_str(), rust::Slice<const uint8_t>{ plaintext_bytes });
+      radix_relay::queue_message(*alice, bob_rdx.c_str(), rust::Slice<const uint8_t>{ plaintext_bytes });
+      auto event_json = radix_relay::prepare_messages(*alice).ready.at(0).event_json;
       CHECK(not event_json.empty());
       CHECK(std::string(event_json).find(plaintext) == std::string::npos);
 
@@ -341,8 +341,8 @@ TEST_CASE("SignalBridge Bundle Announcement", "[signal][bundle][nostr][cxx]")
       // Verify Alice can encrypt to Bob
       std::string plaintext = "Hello Bob!";
       std::vector<uint8_t> plaintext_bytes(plaintext.begin(), plaintext.end());
-      auto event_json =
-        radix_relay::wrap_message(*alice, bob_rdx.c_str(), rust::Slice<const uint8_t>{ plaintext_bytes });
+      radix_relay::queue_message(*alice, bob_rdx.c_str(), rust::Slice<const uint8_t>{ plaintext_bytes });
+      auto event_json = radix_relay::prepare_messages(*alice).ready.at(0).event_json;
       CHECK(not event_json.empty());
     }
 

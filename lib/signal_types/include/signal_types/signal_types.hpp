@@ -35,6 +35,34 @@ struct received_message
 };
 
 /**
+ * @brief A message that must be published, because no relay has accepted it yet.
+ */
+struct outgoing_message
+{
+  std::string peer_rdx;///< RDX fingerprint of the recipient
+  std::string event_id;///< ID of the Nostr event that holds the message
+  std::string event_json;///< Complete Nostr event
+};
+
+/**
+ * @brief A message that can never be sent.
+ */
+struct failed_message
+{
+  std::string peer_rdx;///< RDX fingerprint of the recipient, empty if the message was deleted meanwhile
+  std::string reason;///< Why it cannot be sent
+};
+
+/**
+ * @brief State of all messages that were waiting to be sent.
+ */
+struct prepared_messages
+{
+  std::vector<outgoing_message> ready;///< Messages to publish, oldest first
+  std::vector<failed_message> failed;///< Messages that were given up just now
+};
+
+/**
  * @brief Information about a generated prekey bundle.
  */
 struct bundle_info

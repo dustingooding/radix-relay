@@ -1,4 +1,5 @@
 #include "test_doubles/test_double_signal_bridge.hpp"
+#include "test_doubles/wrap_message.hpp"
 #include <algorithm>
 #include <async/async_queue.hpp>
 #include <bit>
@@ -382,7 +383,8 @@ TEST_CASE("Queue-based session_orchestrator Alice encrypts and Bob decrypts end-
   const std::string plaintext = "Hello Bob via queues!";
   const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
 
-  const auto event_json = nlohmann::json::parse(fixture.alice_bridge->wrap_message(fixture.bob_rdx, message_bytes));
+  const auto event_json =
+    nlohmann::json::parse(radix_relay_test::wrap_message(*fixture.alice_bridge, fixture.bob_rdx, message_bytes));
 
   const std::string nostr_message_json = nlohmann::json::array({ "EVENT", "sub_id_queue", event_json }).dump();
 
@@ -896,7 +898,8 @@ TEST_CASE("session_orchestrator ignores duplicate encrypted messages", "[session
   const std::string plaintext = "Test message";
   const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
 
-  const auto event_json = nlohmann::json::parse(fixture.alice_bridge->wrap_message(fixture.bob_rdx, message_bytes));
+  const auto event_json =
+    nlohmann::json::parse(radix_relay_test::wrap_message(*fixture.alice_bridge, fixture.bob_rdx, message_bytes));
 
   const std::string nostr_message_json = nlohmann::json::array({ "EVENT", "sub_id", event_json }).dump();
 
@@ -1028,7 +1031,8 @@ TEST_CASE("received encrypted message produces message_received event with corre
   const std::string plaintext = "Sender identification test";
   const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
 
-  const auto event_json = nlohmann::json::parse(fixture.alice_bridge->wrap_message(fixture.bob_rdx, message_bytes));
+  const auto event_json =
+    nlohmann::json::parse(radix_relay_test::wrap_message(*fixture.alice_bridge, fixture.bob_rdx, message_bytes));
 
   const nlohmann::json nostr_event_message = nlohmann::json::array({ "EVENT", "test_sub_id", event_json });
   const std::string nostr_message_json = nostr_event_message.dump();
@@ -1184,7 +1188,7 @@ TEST_CASE("reply to unknown sender includes correct nostr pubkey in p tag",
   // Bob sends message to Alice
   const std::string plaintext = "Hello Alice from unknown Bob!";
   const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
-  const auto event_json = nlohmann::json::parse(bob.bridge->wrap_message(alice_rdx, message_bytes));
+  const auto event_json = nlohmann::json::parse(radix_relay_test::wrap_message(*bob.bridge, alice_rdx, message_bytes));
 
   const std::string nostr_message_json = nlohmann::json::array({ "EVENT", "sub_id_unknown", event_json }).dump();
 
@@ -1205,6 +1209,13 @@ TEST_CASE("reply to unknown sender includes correct nostr pubkey in p tag",
   const auto &received = std::get<events::message_received>(msg_event);
   CHECK(received.content == plaintext);
   CHECK(received.sender_alias.starts_with("Unknown-"));
+
+  alice.io_context->restart();
+  alice.in_queue->push(core::events::transport::connected{
+    .url = "wss://relay.example.com", .type = core::events::transport_type::internet });
+  boost::asio::co_spawn(*alice.io_context, alice.orchestrator->run_once(), boost::asio::detached);
+  alice.io_context->run();
+  while (alice.transport_out_queue->try_pop().has_value()) {}
 
   // Alice sends a reply to Bob using his Unknown alias
   const std::string reply = "Hi Bob!";
@@ -1258,7 +1269,7 @@ TEST_CASE("trust updates alias for existing contact without bundle", "[session_o
 
   const std::string plaintext = "Hello Alice from Bob!";
   const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
-  const auto event_json = nlohmann::json::parse(bob.bridge->wrap_message(alice_rdx, message_bytes));
+  const auto event_json = nlohmann::json::parse(radix_relay_test::wrap_message(*bob.bridge, alice_rdx, message_bytes));
 
   const std::string nostr_message_json = nlohmann::json::array({ "EVENT", "sub_id", event_json }).dump();
 
@@ -1325,7 +1336,7 @@ TEST_CASE("session_orchestrator reports a new session although its alias is take
 TEST_CASE("session_orchestrator reports a message that it cannot encrypt as not sent", "[session_orchestrator][errors]")
 {
   const test_double_fixture_t fixture;
-  fixture.bridge->wrap_error = "Contact not found: stranger";
+  fixture.bridge->queue_error = "Contact not found: stranger";
 
   boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run(), boost::asio::detached);
   fixture.in_queue->push(events::send{ .peer = "stranger", .message = "hello" });
@@ -1339,6 +1350,133 @@ TEST_CASE("session_orchestrator reports a message that it cannot encrypt as not 
     CHECK(std::get<events::message_sent>(*answer).peer == "stranger");
     CHECK_FALSE(std::get<events::message_sent>(*answer).accepted);
   }
+}
+
+namespace {
+  /// Lets an orchestrator process events, and collects what it publishes and reports
+  struct sending_fixture : test_double_fixture_t
+  {
+    sending_fixture()
+    {
+      bridge->contacts_to_return = { core::contact_info{
+        .rdx_fingerprint = "RDX:bob", .nostr_pubkey = "npub_bob", .user_alias = "bob", .has_active_session = true } };
+    }
+
+    auto process(const events::session_orchestrator::in_t &event) const -> void
+    {
+      in_queue->push(event);
+      boost::asio::co_spawn(*io_context, orchestrator->run_once(), boost::asio::detached);
+      io_context->restart();
+      io_context->run();
+    }
+
+    auto connect() const -> void
+    {
+      process(
+        events::transport::connected{ .url = "wss://relay.example.com", .type = events::transport_type::internet });
+    }
+
+    auto answer(const std::string &event_id, bool accepted) const -> void
+    {
+      const auto json = nlohmann::json::array({ "OK", event_id, accepted, "" }).dump();
+      process(events::transport::bytes_received{ .bytes = string_to_bytes(json) });
+    }
+
+    [[nodiscard]] auto published_messages() const -> std::vector<std::string>
+    {
+      std::vector<std::string> event_ids;
+      while (const auto command = transport_out_queue->try_pop()) {
+        const auto *request = std::get_if<events::transport::send>(&*command);
+        if (request == nullptr) { continue; }
+        const auto json = nlohmann::json::parse(bytes_to_string(request->bytes));
+        if (json[0] == "EVENT" and json[1]["kind"] == radix_relay::nostr::protocol::kind::gift_wrap) {
+          event_ids.push_back(json[1]["id"]);
+        }
+      }
+      return event_ids;
+    }
+
+    /// Reports about messages as "waiting", "sent" or "failed", each with the recipient's alias
+    [[nodiscard]] auto reports() const -> std::vector<std::string>
+    {
+      std::vector<std::string> result;
+      while (const auto event = presentation_out_queue->try_pop()) {
+        if (const auto *waiting = std::get_if<events::message_waiting>(&*event)) {
+          result.push_back("waiting " + waiting->peer_alias);
+        } else if (const auto *sent = std::get_if<events::message_sent>(&*event)) {
+          result.push_back((sent->accepted ? "sent " : "failed ") + sent->peer_alias);
+        }
+      }
+      return result;
+    }
+  };
+
+  using strings_t = std::vector<std::string>;
+}// namespace
+
+TEST_CASE("session_orchestrator keeps a message until it is connected", "[session_orchestrator][queue]")
+{
+  const sending_fixture fixture;
+
+  fixture.process(events::send{ .peer = "RDX:bob", .message = "hello" });
+  CHECK(fixture.published_messages().empty());
+  CHECK(fixture.reports() == strings_t{ "waiting bob" });
+
+  fixture.connect();
+  CHECK(fixture.published_messages() == strings_t{ "message-1" });
+
+  fixture.answer("message-1", true);
+  CHECK(fixture.reports() == strings_t{ "sent bob" });
+
+  fixture.process(events::retry_messages{});
+  CHECK(fixture.published_messages().empty());
+}
+
+TEST_CASE("session_orchestrator publishes a message once per attempt", "[session_orchestrator][queue]")
+{
+  const sending_fixture fixture;
+  fixture.connect();
+
+  fixture.process(events::send{ .peer = "RDX:bob", .message = "first" });
+  fixture.process(events::send{ .peer = "RDX:bob", .message = "second" });
+  CHECK(fixture.published_messages() == strings_t{ "message-1", "message-2" });
+  CHECK(fixture.reports().empty());
+
+  fixture.process(events::transport::disconnected{});
+  fixture.process(events::retry_messages{});
+  CHECK(fixture.published_messages().empty());
+
+  fixture.connect();
+  CHECK(fixture.published_messages() == strings_t{ "message-1", "message-2" });
+}
+
+TEST_CASE("session_orchestrator tries again when a relay refuses or ignores a message", "[session_orchestrator][queue]")
+{
+  const auto is_refused = GENERATE(true, false);
+  const sending_fixture fixture;
+  fixture.connect();
+  fixture.process(events::send{ .peer = "RDX:bob", .message = "hello" });
+  CHECK(fixture.published_messages() == strings_t{ "message-1" });
+
+  if (is_refused) { fixture.answer("message-1", false); }
+  fixture.process(events::retry_messages{});
+  fixture.process(events::retry_messages{});
+
+  CHECK(fixture.published_messages() == strings_t{ "message-1", "message-1" });
+  CHECK(fixture.reports() == strings_t{ "waiting bob" });
+
+  fixture.answer("message-1", true);
+  CHECK(fixture.reports() == strings_t{ "sent bob" });
+}
+
+TEST_CASE("session_orchestrator reports a message that can never be sent", "[session_orchestrator][queue]")
+{
+  const sending_fixture fixture;
+  fixture.bridge->messages_to_prepare.failed = { { .peer_rdx = "RDX:bob", .reason = "untrusted identity" } };
+
+  fixture.connect();
+
+  CHECK(fixture.reports() == strings_t{ "failed bob" });
 }
 
 }// namespace radix_relay::core::test

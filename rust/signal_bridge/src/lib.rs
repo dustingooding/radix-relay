@@ -20,6 +20,7 @@ use lotl::types::MessageDirection;
 use lotl::{Config as LotlConfig, Lotl};
 use nostr::{EventBuilder, Keys, Kind, Tag};
 use rusqlite::OptionalExtension;
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const RADIX_FINGERPRINT_SALT: &str = "radix-identity-fingerprint";
@@ -140,47 +141,150 @@ impl SignalBridge {
         Ok(self.lotl.record_nostr_sync(timestamp)?)
     }
 
-    /// Encrypts a message for a peer and wraps it in a Nostr event that hides who sent it
+    /// Stores a message in the history and in the queue of messages to send, both or neither
     ///
-    /// Returns the event as JSON, ready to publish.
-    pub async fn wrap_message(
-        &mut self,
-        peer: &str,
-        plaintext: &[u8],
-    ) -> Result<String, SignalBridgeError> {
+    /// It stays in the queue until a relay accepts it, also after a restart.
+    pub fn queue_message(&self, peer: &str, plaintext: &[u8]) -> Result<(), SignalBridgeError> {
         if peer.is_empty() {
             return Err(SignalBridgeError::InvalidInput(
                 "Specify a peer name".to_string(),
             ));
         }
 
-        let session_address = self.resolve_peer_fingerprint(peer)?;
+        let fingerprint = self.resolve_peer_fingerprint(peer)?;
 
-        if !self.lotl.has_session(session_address.clone()) {
+        if !self.lotl.has_session(fingerprint.clone()) {
             return Err(SignalBridgeError::SessionNotFound(format!(
                 "Establish a session with {} before sending messages",
                 peer
             )));
         }
 
-        self.peer_nostr_pubkey(&session_address)?;
-
-        let event_json = self
-            .lotl
-            .wrap_for_nostr(&session_address, plaintext, &self.nostr_config)
-            .await?;
-
+        let nostr_pubkey = self.peer_nostr_pubkey(&fingerprint)?;
         let timestamp = unix_time_ms()? as i64;
 
-        let conn = self.lotl.connection();
-        let conn = conn.lock().unwrap();
-        if let Err(e) =
-            message_history::store_outgoing_message(&conn, &session_address, timestamp, plaintext)
-        {
-            eprintln!("Warning: Failed to store outgoing message: {}", e);
+        self.in_transaction(|| {
+            let history_id = {
+                let conn = self.lotl.connection();
+                let conn = conn.lock().unwrap();
+                message_history::store_outgoing_message(&conn, &fingerprint, timestamp, plaintext)?
+            };
+            self.lotl.queue_nostr_message(
+                &nostr_pubkey,
+                plaintext,
+                Some(&history_id.to_string()),
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Returns every message that no relay has accepted, ready to publish
+    ///
+    /// Call this again before each attempt to publish. A message that waited for an hour is put
+    /// into a new event, because its recipient may no longer look for the old one.
+    pub async fn prepare_messages(&mut self) -> Result<ffi::PreparedMessages, SignalBridgeError> {
+        let update = self
+            .lotl
+            .prepare_queued_nostr_messages(&[], &self.nostr_config)
+            .await?;
+
+        let recipients: HashMap<i64, String> = self
+            .lotl
+            .queued_nostr_messages()?
+            .into_iter()
+            .map(|message| (message.queue_id, message.recipient))
+            .collect();
+        let mut ready = Vec::new();
+        for event in update.ready {
+            ready.push(ffi::OutgoingMessage {
+                peer_rdx: self.fingerprint_of_nostr_pubkey(&recipients[&event.queue_id])?,
+                event_id: event.event_id,
+                event_json: event.event_json,
+            });
         }
 
-        Ok(event_json)
+        let mut failed = Vec::new();
+        for message in update.failed {
+            let status = DeliveryStatus::Failed;
+            failed.push(ffi::FailedMessage {
+                peer_rdx: self.set_delivery_status(message.reference.as_deref(), status)?,
+                reason: message.reason,
+            });
+        }
+        Ok(ffi::PreparedMessages { ready, failed })
+    }
+
+    /// Records that a relay has accepted an event
+    ///
+    /// Returns the recipient's fingerprint, or `None` if the event holds no message of ours that
+    /// was still waiting.
+    pub fn record_message_accepted(
+        &self,
+        event_id: &str,
+    ) -> Result<Option<String>, SignalBridgeError> {
+        let Some(message) = self.lotl.record_nostr_message_accepted(event_id)? else {
+            return Ok(None);
+        };
+        self.set_delivery_status(message.reference.as_deref(), DeliveryStatus::Sent)?;
+        Ok(Some(self.fingerprint_of_nostr_pubkey(&message.recipient)?))
+    }
+
+    /// Updates a message in the history, and returns its recipient's fingerprint
+    ///
+    /// The fingerprint is empty if the user has deleted the message meanwhile.
+    fn set_delivery_status(
+        &self,
+        history_id: Option<&str>,
+        status: DeliveryStatus,
+    ) -> Result<String, SignalBridgeError> {
+        let Some(history_id) = history_id.and_then(|id| id.parse().ok()) else {
+            return Ok(String::new());
+        };
+        let conn = self.lotl.connection();
+        let conn = conn.lock().unwrap();
+        message_history::update_delivery_status(&conn, history_id, status)?;
+        Ok(message_history::get_message(&conn, history_id)
+            .map(|message| message.fingerprint)
+            .unwrap_or_default())
+    }
+
+    fn fingerprint_of_nostr_pubkey(&self, nostr_pubkey: &str) -> Result<String, SignalBridgeError> {
+        let conn = self.lotl.connection();
+        let conn = conn.lock().unwrap();
+        Ok(
+            lotl::integrations::nostr::get_fingerprint_by_nostr_pubkey(&conn, nostr_pubkey)?
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Deletes a conversation, including its messages that were not sent yet
+    pub fn delete_conversation(&self, fingerprint: &str) -> Result<(), SignalBridgeError> {
+        if let Some(nostr_pubkey) = self.lotl.get_peer_nostr_pubkey(fingerprint)? {
+            self.lotl.remove_queued_nostr_messages_for(&nostr_pubkey)?;
+        }
+        let conn = self.lotl.connection();
+        let conn = conn.lock().unwrap();
+        Ok(message_history::delete_conversation(&conn, fingerprint)?)
+    }
+
+    /// Runs `work` so that either all of its changes to the database survive, or none
+    fn in_transaction<T>(
+        &self,
+        work: impl FnOnce() -> Result<T, SignalBridgeError>,
+    ) -> Result<T, SignalBridgeError> {
+        self.execute("BEGIN IMMEDIATE")?;
+        let result = work().and_then(|value| self.execute("COMMIT").map(|()| value));
+        if result.is_err() {
+            self.execute("ROLLBACK")?;
+        }
+        result
+    }
+
+    fn execute(&self, sql: &str) -> Result<(), SignalBridgeError> {
+        let conn = self.lotl.connection();
+        let conn = conn.lock().unwrap();
+        conn.execute_batch(sql)
+            .map_err(|e| SignalBridgeError::Storage(e.to_string()))
     }
 
     /// Unwraps a gift-wrap event and stores its message, both or neither
@@ -745,6 +849,27 @@ mod ffi {
         pub pre_keys_replenished: bool,
     }
 
+    /// A message that must be published
+    #[derive(Clone, Debug)]
+    pub struct OutgoingMessage {
+        pub peer_rdx: String,
+        pub event_id: String,
+        pub event_json: String,
+    }
+
+    /// A message that can never be sent
+    #[derive(Clone, Debug)]
+    pub struct FailedMessage {
+        pub peer_rdx: String,
+        pub reason: String,
+    }
+
+    #[derive(Clone, Debug)]
+    pub struct PreparedMessages {
+        pub ready: Vec<OutgoingMessage>,
+        pub failed: Vec<FailedMessage>,
+    }
+
     /// Outcome of unwrapping an event. The other fields are empty if `has_message` is false.
     #[derive(Clone, Debug, Default)]
     pub struct UnwrapResult {
@@ -816,7 +941,11 @@ mod ffi {
 
         fn new_signal_bridge(db_path: &str) -> Result<Box<SignalBridge>>;
 
-        fn wrap_message(bridge: &mut SignalBridge, peer: &str, plaintext: &[u8]) -> Result<String>;
+        fn queue_message(bridge: &mut SignalBridge, peer: &str, plaintext: &[u8]) -> Result<()>;
+
+        fn prepare_messages(bridge: &mut SignalBridge) -> Result<PreparedMessages>;
+
+        fn record_message_accepted(bridge: &mut SignalBridge, event_id: &str) -> Result<String>;
 
         fn unwrap_message(bridge: &mut SignalBridge, event_json: &str) -> Result<UnwrapResult>;
 
@@ -919,13 +1048,29 @@ pub fn new_signal_bridge(db_path: &str) -> Result<Box<SignalBridge>, Box<dyn std
     Ok(Box::new(bridge))
 }
 
-pub fn wrap_message(
+pub fn queue_message(
     bridge: &mut SignalBridge,
     peer: &str,
     plaintext: &[u8],
-) -> Result<String, Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error>> {
+    Ok(bridge.queue_message(peer, plaintext)?)
+}
+
+pub fn prepare_messages(
+    bridge: &mut SignalBridge,
+) -> Result<ffi::PreparedMessages, Box<dyn std::error::Error>> {
     let rt = tokio::runtime::Runtime::new()?;
-    Ok(rt.block_on(bridge.wrap_message(peer, plaintext))?)
+    Ok(rt.block_on(bridge.prepare_messages())?)
+}
+
+/// Returns an empty string if the event holds no message that was still waiting
+pub fn record_message_accepted(
+    bridge: &mut SignalBridge,
+    event_id: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    Ok(bridge
+        .record_message_accepted(event_id)?
+        .unwrap_or_default())
 }
 
 pub fn unwrap_message(
@@ -1244,10 +1389,7 @@ pub fn delete_conversation(
     bridge: &mut SignalBridge,
     rdx_fingerprint: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let conn = bridge.lotl.connection();
-    let conn = conn.lock().unwrap();
-    message_history::delete_conversation(&conn, rdx_fingerprint)?;
-    Ok(())
+    Ok(bridge.delete_conversation(rdx_fingerprint)?)
 }
 
 pub fn get_unread_count(
@@ -1616,25 +1758,134 @@ mod tests {
             .await
             .unwrap();
         let event = bob.wrap_message(&alice_rdx, b"hello").await.unwrap();
-        let execute = |bridge: &SignalBridge, sql: &str| {
-            let conn = bridge.lotl.connection();
-            let conn = conn.lock().unwrap();
-            conn.execute_batch(sql).unwrap();
-        };
 
-        execute(
-            &alice,
-            "CREATE TRIGGER full BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'full'); END",
-        );
+        alice.break_inserts("messages");
         assert!(alice.unwrap_message(&event).await.is_err());
 
-        execute(&alice, "DROP TRIGGER full");
+        alice.execute("DROP TRIGGER full").unwrap();
         let message = alice.unwrap_message(&event).await.unwrap().unwrap();
         assert_eq!(message.plaintext, b"hello");
         assert_eq!(alice.get_unread(&message.sender_rdx), 1);
     }
 
+    /// Alice, Bob, and Bob's fingerprint in Alice's contacts
+    async fn connected_pair(name: &str) -> (SignalBridge, SignalBridge, String) {
+        let mut alice = SignalBridge::new(&unique_db_path(&format!("{name}_alice")))
+            .await
+            .unwrap();
+        let mut bob = SignalBridge::new(&unique_db_path(&format!("{name}_bob")))
+            .await
+            .unwrap();
+        let bundle = bob.generate_pre_key_bundle().await.unwrap().bytes;
+        let fingerprint = alice
+            .add_contact_and_establish_session(&bundle, Some("bob"))
+            .await;
+        (alice, bob, fingerprint.unwrap())
+    }
+
+    #[tokio::test]
+    async fn queued_message_is_published_until_a_relay_accepts_it() {
+        let (alice, mut bob, bob_rdx) = connected_pair("queue").await;
+        alice.queue_message("bob", b"hello").unwrap();
+        assert_eq!(alice.delivery_statuses(&bob_rdx), [DeliveryStatus::Pending]);
+
+        let db_path = alice.lotl.config().db_path.clone();
+        drop(alice);
+        let mut alice = SignalBridge::new(&db_path).await.unwrap();
+        let first = alice.prepare_messages().await.unwrap().ready;
+        let second = alice.prepare_messages().await.unwrap().ready;
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].peer_rdx, bob_rdx);
+        assert_eq!(second[0].event_id, first[0].event_id);
+        let received = bob
+            .unwrap_message(&first[0].event_json)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(received.plaintext, b"hello");
+
+        let accepted = alice.record_message_accepted(&first[0].event_id).unwrap();
+        assert_eq!(accepted.as_ref(), Some(&bob_rdx));
+        assert_eq!(alice.delivery_statuses(&bob_rdx), [DeliveryStatus::Sent]);
+        assert!(alice.prepare_messages().await.unwrap().ready.is_empty());
+        assert_eq!(
+            alice.record_message_accepted(&first[0].event_id).unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn message_that_cannot_be_queued_is_not_in_the_history_either() {
+        let (alice, _bob, bob_rdx) = connected_pair("half").await;
+
+        alice.break_inserts("nostr_outgoing_messages");
+        assert!(alice.queue_message("bob", b"hello").is_err());
+        assert!(alice.delivery_statuses(&bob_rdx).is_empty());
+
+        alice.execute("DROP TRIGGER full").unwrap();
+        alice.queue_message("bob", b"hello").unwrap();
+        assert_eq!(alice.delivery_statuses(&bob_rdx).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn message_that_can_never_be_sent_is_marked_as_failed() {
+        let (mut alice, _bob, bob_rdx) = connected_pair("failed").await;
+        // libsignal refuses to encrypt for a contact whose identity key has changed
+        alice
+            .execute(
+                "UPDATE identity_keys SET public_key = (SELECT public_key FROM local_identity)",
+            )
+            .unwrap();
+        alice.queue_message("bob", b"hello").unwrap();
+
+        let prepared = alice.prepare_messages().await.unwrap();
+
+        assert!(prepared.ready.is_empty());
+        assert_eq!(prepared.failed.len(), 1);
+        assert_eq!(prepared.failed[0].peer_rdx, bob_rdx);
+        assert!(!prepared.failed[0].reason.is_empty());
+        assert_eq!(alice.delivery_statuses(&bob_rdx), [DeliveryStatus::Failed]);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_conversation_removes_its_unsent_messages() {
+        let (mut alice, _bob, bob_rdx) = connected_pair("delete").await;
+        alice.queue_message("bob", b"hello").unwrap();
+
+        alice.delete_conversation(&bob_rdx).unwrap();
+
+        assert!(alice.prepare_messages().await.unwrap().ready.is_empty());
+    }
+
     impl SignalBridge {
+        /// Queues a message and returns the event that holds it
+        pub(crate) async fn wrap_message(
+            &mut self,
+            peer: &str,
+            plaintext: &[u8],
+        ) -> Result<String, SignalBridgeError> {
+            self.queue_message(peer, plaintext)?;
+            let event = self.prepare_messages().await?.ready.pop().unwrap();
+            Ok(event.event_json)
+        }
+
+        fn break_inserts(&self, table: &str) {
+            self.execute(&format!(
+                "CREATE TRIGGER full BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT, 'full'); END"
+            ))
+            .unwrap();
+        }
+
+        fn delivery_statuses(&self, fingerprint: &str) -> Vec<DeliveryStatus> {
+            let conn = self.lotl.connection();
+            let conn = conn.lock().unwrap();
+            message_history::get_conversation_messages(&conn, fingerprint, 10, 0)
+                .unwrap()
+                .iter()
+                .map(|message| message.delivery_status)
+                .collect()
+        }
+
         fn get_unread(&self, fingerprint: &str) -> u32 {
             let conn = self.lotl.connection();
             let conn = conn.lock().unwrap();

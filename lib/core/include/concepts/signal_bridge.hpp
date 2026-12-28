@@ -30,7 +30,9 @@ concept signal_bridge = requires(T bridge,
   { bridge.list_contacts() } -> std::convertible_to<std::vector<radix_relay::core::contact_info>>;
 
   // Message encryption/decryption
-  { bridge.wrap_message(rdx, bytes) } -> std::convertible_to<std::string>;
+  { bridge.queue_message(rdx, bytes) } -> std::same_as<void>;
+  { bridge.prepare_messages() } -> std::convertible_to<radix_relay::signal::prepared_messages>;
+  { bridge.record_message_accepted(content) } -> std::convertible_to<std::optional<std::string>>;
   { bridge.unwrap_message(content) } -> std::convertible_to<std::optional<radix_relay::signal::received_message>>;
 
   // Session establishment
