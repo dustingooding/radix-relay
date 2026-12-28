@@ -17,6 +17,8 @@ struct test_double_signal_bridge
   std::string fingerprint_to_return = "RDX:test_fingerprint";
   mutable std::vector<radix_relay::core::contact_info> contacts_to_return;
   mutable std::uint64_t messages_synced_at = 0;
+  std::string alias_error;///< Makes assign_contact_alias throw unless empty
+  std::string wrap_error;///< Makes wrap_message throw unless empty
 
   auto get_node_fingerprint() const -> std::string
   {
@@ -47,6 +49,7 @@ struct test_double_signal_bridge
   auto wrap_message(const std::string & /*rdx*/, const std::vector<uint8_t> & /*bytes*/) const -> std::string
   {
     called_methods.push_back("wrap_message");
+    if (not wrap_error.empty()) { throw std::runtime_error(wrap_error); }
     return R"({"id":"test_id","pubkey":"throwaway","created_at":1,"kind":1059,"tags":[],"content":"","sig":""})";
   }
 
@@ -104,6 +107,7 @@ struct test_double_signal_bridge
   auto assign_contact_alias(const std::string & /*rdx*/, const std::string & /*alias*/) const -> void
   {
     called_methods.push_back("assign_contact_alias");
+    if (not alias_error.empty()) { throw std::runtime_error(alias_error); }
   }
 
   auto lookup_contact(const std::string &alias) const -> radix_relay::core::contact_info

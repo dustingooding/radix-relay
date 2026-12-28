@@ -5,6 +5,7 @@
 #include <boost/asio/experimental/channel_error.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/system/system_error.hpp>
+#include <core/error_logging.hpp>
 #include <memory>
 #include <spdlog/spdlog.h>
 #include <utility>
@@ -68,6 +69,8 @@ public:
   /**
    * @brief Continuously processes events from the input queue until cancelled or closed.
    *
+   * An event that cannot be handled is logged, and the next one is processed.
+   *
    * @param cancel_slot Optional cancellation slot for cancelling the async operation
    * @return Awaitable that runs until cancellation or queue closure
    *
@@ -78,7 +81,10 @@ public:
   auto run(std::shared_ptr<boost::asio::cancellation_slot> cancel_slot = nullptr) -> boost::asio::awaitable<void>
   {
     try {
-      while (true) { co_await run_once(cancel_slot); }
+      while (true) {
+        const auto event = co_await in_queue_->pop(cancel_slot);
+        log_errors("standard_processor", [&]() -> void { handler_->handle(event); });
+      }
     } catch (const boost::system::system_error &e) {
       if (e.code() == boost::asio::error::operation_aborted
           or e.code() == boost::asio::experimental::error::channel_cancelled

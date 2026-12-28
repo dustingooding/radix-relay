@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <core/standard_processor.hpp>
 #include <memory>
+#include <stdexcept>
 #include <string>
 
 #include "test_doubles/test_double_standard_handler.hpp"
@@ -733,4 +734,38 @@ SCENARIO("standard_processor integrates with handler output queues", "[standard_
       }
     }
   }
+}
+
+TEST_CASE("standard_processor keeps working after its handler failed", "[standard_processor][errors]")
+{
+  struct failing_handler
+  {
+    using in_queue_t = async::async_queue<simple_event>;
+    using out_queues_t = test_double_standard_handler::out_queues_t;
+
+    explicit failing_handler(const out_queues_t &queues) : handler(queues) {}
+
+    auto handle(const simple_event &event) const -> void
+    {
+      if (event.data == "bad") { throw std::runtime_error("cannot handle this"); }
+      handler.handle(event);
+    }
+
+    test_double_standard_handler handler;
+  };
+
+  const auto io_context = std::make_shared<boost::asio::io_context>();
+  const auto in_queue = std::make_shared<failing_handler::in_queue_t>(io_context);
+  const auto output_queue = std::make_shared<async::async_queue<output_event>>(io_context);
+  const auto processor = std::make_shared<standard_processor<failing_handler>>(
+    io_context, in_queue, failing_handler::out_queues_t{ .output = output_queue });
+
+  boost::asio::co_spawn(*io_context, processor->run(), boost::asio::detached);
+  in_queue->push({ .data = "bad" });
+  in_queue->push({ .data = "good" });
+  io_context->poll();
+
+  const auto output = output_queue->try_pop();
+  REQUIRE(output.has_value());
+  if (output.has_value()) { CHECK(output->result == "processed:good"); }
 }

@@ -4,7 +4,6 @@
 #include <bit>
 #include <boost/asio/bind_executor.hpp>
 #include <boost/asio/co_spawn.hpp>
-#include <boost/asio/detached.hpp>
 #include <boost/asio/experimental/channel_error.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/post.hpp>
@@ -12,6 +11,7 @@
 #include <chrono>
 #include <concepts/request_tracker.hpp>
 #include <concepts/signal_bridge.hpp>
+#include <core/error_logging.hpp>
 #include <core/events.hpp>
 #include <core/uuid_generator.hpp>
 #include <cstddef>
@@ -88,12 +88,14 @@ struct session_orchestrator : public std::enable_shared_from_this<session_orches
   auto run_once(std::shared_ptr<boost::asio::cancellation_slot> cancel_slot = nullptr) -> boost::asio::awaitable<void>
   {
     auto evt = co_await in_queue_->pop(cancel_slot);
-    std::visit([&](auto &&event) { handle(std::forward<decltype(event)>(event)); }, evt);
+    dispatch(evt);
     co_return;
   }
 
   /**
    * @brief Continuously processes events until cancelled.
+   *
+   * An event that cannot be handled is logged, and the next one is processed.
    *
    * @param cancel_slot Optional cancellation slot
    * @return Awaitable that runs until cancellation or error
@@ -102,7 +104,10 @@ struct session_orchestrator : public std::enable_shared_from_this<session_orches
   auto run(std::shared_ptr<boost::asio::cancellation_slot> cancel_slot = nullptr) -> boost::asio::awaitable<void>
   {
     try {
-      while (true) { co_await run_once(cancel_slot); }
+      while (true) {
+        const auto event = co_await in_queue_->pop(cancel_slot);
+        core::log_errors("session_orchestrator", [&]() -> void { dispatch(event); });
+      }
     } catch (const boost::system::system_error &e) {
       if (e.code() == boost::asio::error::operation_aborted
           or e.code() == boost::asio::experimental::error::channel_cancelled
@@ -117,6 +122,16 @@ struct session_orchestrator : public std::enable_shared_from_this<session_orches
   }
 
 private:
+  /**
+   * @brief Passes an event to its handler.
+   *
+   * @param event Event from the queue
+   */
+  auto dispatch(const core::events::session_orchestrator::in_t &event) -> void
+  {
+    std::visit([this](const auto &evt) { this->handle(evt); }, event);
+  }
+
   /**
    * @brief Returns the list of discovered prekey bundles.
    *
@@ -177,22 +192,23 @@ private:
       *io_context_,
       // NOLINTNEXTLINE(cppcoreguidelines-avoid-capturing-lambda-coroutines)
       [self = this->shared_from_this(), cmd]() -> boost::asio::awaitable<void> {
-        auto [event_id, bytes] = self->handler_.handle(cmd);
-
-        core::events::transport::send transport_cmd{ .message_id = core::uuid_generator::generate(),
-          .bytes = std::move(bytes) };
-        self->emit_transport_event(transport_cmd);
-
         try {
+          auto [event_id, bytes] = self->handler_.handle(cmd);
+
+          core::events::transport::send transport_cmd{ .message_id = core::uuid_generator::generate(),
+            .bytes = std::move(bytes) };
+          self->emit_transport_event(transport_cmd);
+
           auto ok_response =
             co_await self->tracker_->template async_track<nostr::protocol::ok>(event_id, self->request_timeout_);
           self->emit_presentation_event(core::events::message_sent{ cmd.peer, event_id, ok_response.accepted });
-        } catch (const std::exception &) {
+        } catch (const std::exception &e) {
+          spdlog::error("[session_orchestrator] Message to {} failed: {}", cmd.peer, e.what());
           self->emit_presentation_event(
             core::events::message_sent{ .peer = cmd.peer, .event_id = "", .accepted = false });
         }
       },
-      boost::asio::detached);
+      core::log_coroutine_error("session_orchestrator"));
   }
 
   /**
@@ -222,7 +238,7 @@ private:
           self->emit_presentation_event(core::events::bundle_published{ .event_id = "", .accepted = false });
         }
       },
-      boost::asio::detached);
+      core::log_coroutine_error("session_orchestrator"));
   }
 
   /**
@@ -251,7 +267,7 @@ private:
           self->emit_presentation_event(core::events::bundle_withdrawn{ .accepted = false });
         }
       },
-      boost::asio::detached);
+      core::log_coroutine_error("session_orchestrator"));
   }
 
   /**
@@ -283,8 +299,10 @@ private:
     if (bundle_iter != discovered_bundles_.end()) {
       auto session_result =
         handler_.handle(core::events::establish_session{ .bundle_data = bundle_iter->bundle_base64 });
-      if (session_result and not cmd.alias.empty()) { handler_.handle(cmd); }
-      if (session_result) { emit_presentation_event(*session_result); }
+      if (session_result) {
+        emit_presentation_event(*session_result);
+        if (not cmd.alias.empty()) { handler_.handle(cmd); }
+      }
     } else {
       spdlog::error(
         "Cannot establish session with {}: identity not found in discovered bundles and no existing contact", cmd.peer);
@@ -331,7 +349,7 @@ private:
           self->emit_presentation_event(core::events::subscription_established{ "" });
         }
       },
-      boost::asio::detached);
+      core::log_coroutine_error("session_orchestrator"));
   }
 
   /**

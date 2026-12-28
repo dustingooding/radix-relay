@@ -1259,4 +1259,56 @@ TEST_CASE("trust updates alias for existing contact without bundle", "[session_o
   CHECK(updated_contact.rdx_fingerprint == bob_rdx);
 }
 
+TEST_CASE("session_orchestrator keeps working after a command failed", "[session_orchestrator][errors]")
+{
+  const test_double_fixture_t fixture;
+  fixture.bridge->alias_error = "Alias 'phone' is already assigned to another contact";
+
+  boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run(), boost::asio::detached);
+  fixture.in_queue->push(events::trust{ .peer = "test_peer", .alias = "phone" });
+  fixture.in_queue->push(events::list_identities{});
+  fixture.io_context->poll();
+
+  const auto answer = fixture.presentation_out_queue->try_pop();
+  REQUIRE(answer.has_value());
+  if (answer.has_value()) { CHECK(std::holds_alternative<events::identities_listed>(*answer)); }
+}
+
+TEST_CASE("session_orchestrator reports a new session although its alias is taken", "[session_orchestrator][errors]")
+{
+  const test_double_fixture_t fixture;
+  fixture.bridge->alias_error = "Alias 'phone' is already assigned to another contact";
+  fixture.bridge->contacts_to_return = { core::contact_info{
+    .rdx_fingerprint = "RDX:other", .nostr_pubkey = "npub_other", .user_alias = "phone", .has_active_session = true } };
+
+  boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run(), boost::asio::detached);
+  fixture.in_queue->push(events::bundle_announcement_received{
+    .pubkey = "npub_new", .bundle_content = "bundle", .event_id = "bundle_event" });
+  fixture.in_queue->push(events::trust{ .peer = "RDX:extracted_fingerprint", .alias = "phone" });
+  fixture.io_context->poll();
+
+  const auto answer = fixture.presentation_out_queue->try_pop();
+  REQUIRE(answer.has_value());
+  if (answer.has_value()) { CHECK(std::holds_alternative<events::session_established>(*answer)); }
+}
+
+TEST_CASE("session_orchestrator reports a message that it cannot encrypt as not sent", "[session_orchestrator][errors]")
+{
+  const test_double_fixture_t fixture;
+  fixture.bridge->wrap_error = "Contact not found: stranger";
+
+  boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run(), boost::asio::detached);
+  fixture.in_queue->push(events::send{ .peer = "stranger", .message = "hello" });
+  fixture.io_context->poll();
+
+  CHECK(fixture.transport_out_queue->empty());
+  const auto answer = fixture.presentation_out_queue->try_pop();
+  REQUIRE(answer.has_value());
+  if (answer.has_value()) {
+    REQUIRE(std::holds_alternative<events::message_sent>(*answer));
+    CHECK(std::get<events::message_sent>(*answer).peer == "stranger");
+    CHECK_FALSE(std::get<events::message_sent>(*answer).accepted);
+  }
+}
+
 }// namespace radix_relay::core::test

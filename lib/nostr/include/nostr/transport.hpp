@@ -2,6 +2,7 @@
 
 #include <async/async_queue.hpp>
 #include <concepts/transport_stream.hpp>
+#include <core/error_logging.hpp>
 #include <core/events.hpp>
 #include <core/reconnect_backoff.hpp>
 #include <core/uuid_generator.hpp>
@@ -77,12 +78,14 @@ template<concepts::transport_stream WebSocketStream> struct transport
   auto run_once(std::shared_ptr<boost::asio::cancellation_slot> cancel_slot = nullptr) -> boost::asio::awaitable<void>
   {
     auto cmd = co_await in_queue_->pop(cancel_slot);
-    std::visit([&](auto &&event) { handle(std::forward<decltype(event)>(event)); }, cmd);
+    dispatch(cmd);
     co_return;
   }
 
   /**
    * @brief Continuously processes transport commands until cancelled.
+   *
+   * An event that cannot be handled is logged, and the next one is processed.
    *
    * @param cancel_slot Optional cancellation slot
    * @return Awaitable that runs until cancellation or error
@@ -91,7 +94,10 @@ template<concepts::transport_stream WebSocketStream> struct transport
   auto run(std::shared_ptr<boost::asio::cancellation_slot> cancel_slot = nullptr) -> boost::asio::awaitable<void>
   {
     try {
-      while (true) { co_await run_once(cancel_slot); }
+      while (true) {
+        const auto event = co_await in_queue_->pop(cancel_slot);
+        core::log_errors("transport", [&]() -> void { dispatch(event); });
+      }
     } catch (const boost::system::system_error &e) {
       if (e.code() == boost::asio::error::operation_aborted
           or e.code() == boost::asio::experimental::error::channel_cancelled
@@ -106,6 +112,16 @@ template<concepts::transport_stream WebSocketStream> struct transport
   }
 
 private:
+  /**
+   * @brief Passes an event to its handler.
+   *
+   * @param event Event from the queue
+   */
+  auto dispatch(const core::events::transport::in_t &event) -> void
+  {
+    std::visit([this](const auto &evt) { this->handle(evt); }, event);
+  }
+
   bool connected_{ false };
   std::shared_ptr<WebSocketStream> ws_;
   std::shared_ptr<boost::asio::io_context> io_context_;
