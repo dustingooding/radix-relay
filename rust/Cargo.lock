@@ -1835,8 +1835,8 @@ checksum = "34080505efa8e45a4b816c349525ebe327ceaa8559756f0356cba97ef3bf7432"
 
 [[package]]
 name = "lotl"
-version = "0.4.0"
-source = "git+https://github.com/dustingooding/lotl.git?rev=a4e818fbac6be57ef99a5e6ae14f11ac688df16a#a4e818fbac6be57ef99a5e6ae14f11ac688df16a"
+version = "0.5.0"
+source = "git+https://github.com/dustingooding/lotl.git?rev=d21ec914d081800b992f8c4f8d7587c667283254#d21ec914d081800b992f8c4f8d7587c667283254"
 dependencies = [
  "async-trait",
  "base64",
@@ -1848,6 +1848,7 @@ dependencies = [
  "rand 0.9.2",
  "rusqlite",
  "secret-service",
+ "semver",
  "serde",
  "serde_json",
  "sha2",

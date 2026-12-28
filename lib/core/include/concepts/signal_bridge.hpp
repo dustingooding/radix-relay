@@ -39,7 +39,13 @@ concept signal_bridge = requires(T bridge,
   // Bundle generation
   { bridge.generate_prekey_bundle_announcement(version) } -> std::convertible_to<radix_relay::signal::bundle_info>;
   { bridge.generate_empty_bundle_announcement(version) } -> std::convertible_to<std::string>;
-  { bridge.extract_rdx_from_bundle_base64(bundle) } -> std::convertible_to<std::string>;
+  { bridge.record_bundle_accepted(content) } -> std::same_as<void>;
+  { bridge.needs_bundle_publication() } -> std::convertible_to<bool>;
+
+  // Bundles of others
+  {
+    bridge.read_bundle_announcement(content)
+  } -> std::convertible_to<std::optional<radix_relay::signal::bundle_announcement_t>>;
 
   // Contact management
   { bridge.assign_contact_alias(rdx, alias) } -> std::same_as<void>;

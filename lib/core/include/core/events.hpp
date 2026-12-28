@@ -168,6 +168,7 @@ struct session_established
 struct bundle_announcement_received
 {
   std::string pubkey;///< Nostr public key
+  std::string rdx_fingerprint;///< RDX fingerprint of the bundle's owner
   std::string bundle_content;///< Bundle data
   std::string event_id;///< Nostr event ID
 };
@@ -176,7 +177,6 @@ struct bundle_announcement_received
 struct bundle_announcement_removed
 {
   std::string pubkey;///< Nostr public key
-  std::string event_id;///< Nostr event ID
 };
 
 /// Discovered identity information

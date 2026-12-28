@@ -8,9 +8,10 @@ namespace radix_relay::nostr::events {
 namespace incoming {
 
   /// Received bundle announcement event
-  struct bundle_announcement : protocol::event_data
+  struct bundle_announcement
   {
-    explicit bundle_announcement(const protocol::event_data &event) : protocol::event_data(event) {}
+    std::string event_json;///< Complete event, whose signature is checked when it is read
+    explicit bundle_announcement(std::string json) : event_json(std::move(json)) {}
   };
 
   /// Received identity announcement event

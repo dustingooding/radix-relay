@@ -141,7 +141,7 @@ TEST_CASE("Presentation handler logs subscription_established via spdlog only", 
 TEST_CASE("Presentation handler logs bundle_announcement_received via spdlog only", "[presentation_handler]")
 {
   const radix_relay::core::events::bundle_announcement_received evt{
-    .pubkey = "npub123", .bundle_content = "bundle_data", .event_id = "evt456"
+    .pubkey = "npub123", .rdx_fingerprint = "RDX:abc123", .bundle_content = "bundle_data", .event_id = "evt456"
   };
 
   const presentation_handler_fixture fixture;

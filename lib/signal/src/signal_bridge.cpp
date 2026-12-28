@@ -55,11 +55,30 @@ auto bridge::add_contact_and_establish_session_from_base64(const std::string &bu
   return std::string(peer_rdx);
 }
 
-auto bridge::extract_rdx_from_bundle_base64(const std::string &bundle_base64) const -> std::string
+auto bridge::read_bundle_announcement(const std::string &event_json) const -> std::optional<bundle_announcement_t>
 {
-  auto rdx = radix_relay::extract_rdx_from_bundle_base64(*bridge_, bundle_base64.c_str());
-  return std::string(rdx);
+  const auto announcement = radix_relay::read_bundle_announcement(*bridge_, event_json.c_str());
+  switch (announcement.status) {
+  case radix_relay::BundleStatus::Published:
+    return published_bundle{
+      .nostr_pubkey = std::string(announcement.nostr_pubkey),
+      .rdx_fingerprint = std::string(announcement.rdx_fingerprint),
+      .bundle_base64 = std::string(announcement.bundle_base64),
+      .event_id = std::string(announcement.event_id),
+    };
+  case radix_relay::BundleStatus::Removed:
+    return removed_bundle{ .nostr_pubkey = std::string(announcement.nostr_pubkey) };
+  default:
+    return std::nullopt;
+  }
 }
+
+auto bridge::record_bundle_accepted(const std::string &event_id) const -> void
+{
+  radix_relay::record_bundle_accepted(*bridge_, event_id.c_str());
+}
+
+auto bridge::needs_bundle_publication() const -> bool { return radix_relay::needs_bundle_publication(*bridge_); }
 
 auto bridge::generate_prekey_bundle_announcement(const std::string &version) const -> bundle_info
 {
