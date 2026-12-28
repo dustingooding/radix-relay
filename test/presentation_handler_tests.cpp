@@ -105,6 +105,17 @@ TEST_CASE("Presentation handler formats message_sent with accepted=false", "[pre
   CHECK(output.find("Failed") != std::string::npos);
 }
 
+TEST_CASE("Presentation handler names the recipient of a waiting message", "[presentation_handler]")
+{
+  const presentation_handler_fixture fixture;
+  fixture.handler.handle(radix_relay::core::events::message_waiting{ .peer = "RDX:abc", .peer_alias = "alice" });
+  fixture.handler.handle(radix_relay::core::events::message_waiting{ .peer = "RDX:def" });
+
+  const auto output = fixture.get_all_output();
+  CHECK(output.find("alice is waiting") != std::string::npos);
+  CHECK(output.find("RDX:def is waiting") != std::string::npos);
+}
+
 TEST_CASE("Presentation handler formats bundle_published event", "[presentation_handler]")
 {
   const radix_relay::core::events::bundle_published evt{ .event_id = "bundle123", .accepted = true };

@@ -100,16 +100,31 @@ struct presentation_handler
    */
   auto handle(const events::message_sent &evt) const -> void
   {
+    const auto &recipient = evt.peer_alias.empty() ? evt.peer : evt.peer_alias;
     const auto timestamp = platform::current_timestamp_ms();
     if (evt.accepted) {
-      emit(events::display_message::source::outgoing_message, evt.peer, timestamp, "Message sent to {}\n", evt.peer);
+      emit(events::display_message::source::outgoing_message, evt.peer, timestamp, "Message sent to {}\n", recipient);
     } else {
       emit(events::display_message::source::outgoing_message,
         evt.peer,
         timestamp,
         "Failed to send message to {}\n",
-        evt.peer);
+        recipient);
     }
+  }
+
+  /**
+   * @brief Handles a message waiting event.
+   *
+   * @param evt Message waiting event
+   */
+  auto handle(const events::message_waiting &evt) const -> void
+  {
+    emit(events::display_message::source::outgoing_message,
+      evt.peer,
+      platform::current_timestamp_ms(),
+      "Message to {} is waiting until a relay accepts it\n",
+      evt.peer_alias.empty() ? evt.peer : evt.peer_alias);
   }
 
   /**

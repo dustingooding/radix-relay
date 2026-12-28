@@ -91,24 +91,17 @@ public:
   }
 
   /**
-   * @brief Handles a send command by encrypting and serializing a message.
+   * @brief Creates the request that publishes an event.
    *
-   * @param cmd Send command containing peer and message
-   * @return Pair of event ID and serialized event bytes
+   * @param event_json Complete Nostr event
+   * @return Serialized request
    */
-  [[nodiscard]] auto handle(const core::events::send &cmd) -> std::pair<std::string, std::vector<std::byte>>
+  [[nodiscard]] static auto to_publish_request(const std::string &event_json) -> std::vector<std::byte>
   {
-    std::vector<uint8_t> plaintext_bytes(cmd.message.begin(), cmd.message.end());
-    const auto event = protocol::event_data::deserialize(bridge_->wrap_message(cmd.peer, plaintext_bytes));
-    if (not event.has_value()) { throw std::runtime_error("Bridge returned a malformed Nostr event"); }
-
-    const auto json_str = protocol::event::from_event_data(*event).serialize();
-
-    std::vector<std::byte> bytes;
-    bytes.resize(json_str.size());
-    std::ranges::transform(json_str, bytes.begin(), [](char character) { return std::bit_cast<std::byte>(character); });
-
-    return { event->id, bytes };
+    const auto request = R"(["EVENT",)" + event_json + "]";
+    std::vector<std::byte> bytes(request.size());
+    std::ranges::transform(request, bytes.begin(), [](char character) { return std::bit_cast<std::byte>(character); });
+    return bytes;
   }
 
   /**

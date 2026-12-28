@@ -78,7 +78,12 @@ TEST_CASE("Signal Bridge Performance Benchmarks", "[benchmark][signal]")
     const std::string plaintext = "Benchmark message for encryption/decryption testing";
     const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
 
-    BENCHMARK("Wrap message") { return alice_bridge->wrap_message(bob_rdx, message_bytes); };
+    BENCHMARK("Queue and wrap message")
+    {
+      alice_bridge->queue_message(bob_rdx, message_bytes);
+      const auto event = alice_bridge->prepare_messages().ready.at(0);
+      return alice_bridge->record_message_accepted(event.event_id);
+    };
 
     alice_bridge.reset();
     bob_bridge.reset();
@@ -115,7 +120,10 @@ TEST_CASE("Signal Bridge Performance Benchmarks", "[benchmark][signal]")
       std::vector<std::string> events;
       events.reserve(static_cast<std::size_t>(meter.runs()));
       for (std::size_t i = 0; std::cmp_less(i, meter.runs()); ++i) {
-        events.push_back(alice_bridge->wrap_message(bob_rdx, message_bytes));
+        alice_bridge->queue_message(bob_rdx, message_bytes);
+        const auto event = alice_bridge->prepare_messages().ready.at(0);
+        std::ignore = alice_bridge->record_message_accepted(event.event_id);
+        events.push_back(event.event_json);
       }
 
       meter.measure(

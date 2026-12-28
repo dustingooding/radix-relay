@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <async/async_queue.hpp>
 #include <bit>
 #include <boost/asio/bind_executor.hpp>
@@ -23,7 +24,10 @@
 #include <nostr/events.hpp>
 #include <nostr/message_handler.hpp>
 #include <nostr/protocol.hpp>
+#include <signal_types/signal_types.hpp>
 #include <spdlog/spdlog.h>
+#include <string>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -122,6 +126,16 @@ struct session_orchestrator : public std::enable_shared_from_this<session_orches
   }
 
 private:
+  /// Whether to publish messages again that a relay has not accepted
+  enum class resend : std::uint8_t { no, yes };
+
+  /// Message that was published without a positive answer so far
+  struct published_message
+  {
+    std::string peer_rdx;///< RDX fingerprint of the recipient
+    bool is_reported{ false };///< Whether the user knows that it is waiting
+  };
+
   /**
    * @brief Passes an event to its handler.
    *
@@ -152,6 +166,7 @@ private:
   std::shared_ptr<async::async_queue<core::events::presentation_event_variant_t>> presentation_out_queue_;
   std::shared_ptr<async::async_queue<core::events::connection_monitor::in_t>> connection_monitor_out_queue_;
   std::vector<discovered_bundle> discovered_bundles_;
+  std::unordered_map<std::string, published_message> published_messages_;///< By event ID, until a relay accepts them
   bool connected_{ false };
 
   /**
@@ -182,33 +197,121 @@ private:
   }
 
   /**
-   * @brief Handles a send command by encrypting and publishing a message.
+   * @brief Handles a send command by queueing the message, and publishing it if a relay is connected.
    *
    * @param cmd Send command with peer and message content
    */
   auto handle(const core::events::send &cmd) -> void
   {
-    boost::asio::co_spawn(
-      *io_context_,
-      // NOLINTNEXTLINE(cppcoreguidelines-avoid-capturing-lambda-coroutines)
-      [self = this->shared_from_this(), cmd]() -> boost::asio::awaitable<void> {
-        try {
-          auto [event_id, bytes] = self->handler_.handle(cmd);
+    try {
+      bridge_->queue_message(cmd.peer, { cmd.message.begin(), cmd.message.end() });
+    } catch (const std::exception &e) {
+      spdlog::error("[session_orchestrator] Message to {} failed: {}", cmd.peer, e.what());
+      emit_presentation_event(core::events::message_sent{ .peer = cmd.peer, .event_id = "", .accepted = false });
+      return;
+    }
 
-          core::events::transport::send transport_cmd{ .message_id = core::uuid_generator::generate(),
-            .bytes = std::move(bytes) };
-          self->emit_transport_event(transport_cmd);
+    if (connected_) {
+      publish_messages(resend::no);
+    } else {
+      const auto contact = bridge_->lookup_contact(cmd.peer);
+      emit_presentation_event(
+        core::events::message_waiting{ .peer = contact.rdx_fingerprint, .peer_alias = contact.user_alias });
+    }
+  }
 
-          auto ok_response =
-            co_await self->tracker_->template async_track<nostr::protocol::ok>(event_id, self->request_timeout_);
-          self->emit_presentation_event(core::events::message_sent{ cmd.peer, event_id, ok_response.accepted });
-        } catch (const std::exception &e) {
-          spdlog::error("[session_orchestrator] Message to {} failed: {}", cmd.peer, e.what());
-          self->emit_presentation_event(
-            core::events::message_sent{ .peer = cmd.peer, .event_id = "", .accepted = false });
-        }
-      },
-      core::log_coroutine_error("session_orchestrator"));
+  /**
+   * @brief Publishes all messages again that no relay has accepted, and tells the user about unanswered ones.
+   *
+   * @param evt Retry request
+   */
+  auto handle(const core::events::retry_messages & /*evt*/) -> void
+  {
+    if (not connected_) { return; }
+
+    for (auto &[event_id, message] : published_messages_) { report_waiting(message); }
+    publish_messages(resend::yes);
+  }
+
+  /**
+   * @brief Publishes the messages that no relay has accepted.
+   *
+   * @param again Whether to include messages that were published before
+   */
+  auto publish_messages(resend again) -> void
+  {
+    const auto prepared = bridge_->prepare_messages();
+
+    for (const auto &message : prepared.failed) {
+      spdlog::error("[session_orchestrator] Message to {} failed: {}", message.peer_rdx, message.reason);
+      emit_presentation_event(core::events::message_sent{
+        .peer = message.peer_rdx, .event_id = "", .accepted = false, .peer_alias = alias_of(message.peer_rdx) });
+    }
+
+    // Replaced events must not be reported any more
+    std::erase_if(published_messages_, [&prepared](const auto &published) -> bool {
+      return std::ranges::find(prepared.ready, published.first, &signal::outgoing_message::event_id)
+             == prepared.ready.end();
+    });
+    for (const auto &message : prepared.ready) {
+      const auto is_new =
+        published_messages_.try_emplace(message.event_id, published_message{ .peer_rdx = message.peer_rdx }).second;
+      if (is_new or again == resend::yes) {
+        emit_transport_event(core::events::transport::send{ .message_id = core::uuid_generator::generate(),
+          .bytes = nostr::message_handler<Bridge>::to_publish_request(message.event_json) });
+      }
+    }
+  }
+
+  /**
+   * @brief Handles a relay's answer to an event that may hold one of our messages.
+   *
+   * @param answer OK message from the relay
+   */
+  auto handle_message_answer(const nostr::protocol::ok &answer) -> void
+  {
+    if (answer.accepted) {
+      const auto peer_rdx = bridge_->record_message_accepted(answer.event_id);
+      published_messages_.erase(answer.event_id);
+      if (peer_rdx.has_value()) {
+        emit_presentation_event(core::events::message_sent{
+          .peer = *peer_rdx, .event_id = answer.event_id, .accepted = true, .peer_alias = alias_of(*peer_rdx) });
+      }
+      return;
+    }
+
+    if (const auto message = published_messages_.find(answer.event_id); message != published_messages_.end()) {
+      spdlog::warn("[session_orchestrator] Relay refused a message: {}", answer.message);
+      report_waiting(message->second);
+    }
+  }
+
+  /**
+   * @brief Tells the user once that a published message is still waiting.
+   *
+   * @param message Message without a positive answer
+   */
+  auto report_waiting(published_message &message) -> void
+  {
+    if (message.is_reported) { return; }
+    message.is_reported = true;
+    emit_presentation_event(
+      core::events::message_waiting{ .peer = message.peer_rdx, .peer_alias = alias_of(message.peer_rdx) });
+  }
+
+  /**
+   * @brief Returns a contact's alias, or an empty string if there is none.
+   *
+   * @param peer_rdx RDX fingerprint of the contact
+   */
+  [[nodiscard]] auto alias_of(const std::string &peer_rdx) const -> std::string
+  {
+    try {
+      return bridge_->lookup_contact(peer_rdx).user_alias;
+    } catch (const std::exception &e) {
+      spdlog::debug("[session_orchestrator] No alias for {}: {}", peer_rdx, e.what());
+      return "";
+    }
   }
 
   /**
@@ -464,6 +567,7 @@ private:
           auto ok_msg = nostr::protocol::ok::deserialize(json_str);
           if (ok_msg) {
             tracker_->resolve(ok_msg->event_id, *ok_msg);
+            handle_message_answer(*ok_msg);
             nostr::events::incoming::ok evt_inner{ *ok_msg };
             handler_.handle(evt_inner);
           } else {
@@ -636,6 +740,7 @@ private:
     spdlog::info("[session_orchestrator] Subscribing to identities and messages");
     handle(core::events::subscribe_identities{});
     handle(core::events::subscribe_messages{});
+    publish_messages(resend::yes);
   }
 
   /**

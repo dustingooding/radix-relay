@@ -1,4 +1,5 @@
 #include "test_doubles/unwrap_message.hpp"
+#include "test_doubles/wrap_message.hpp"
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
@@ -124,7 +125,7 @@ TEST_CASE("signal::bridge encryption/decryption", "[signal][wrapper][encryption]
       const std::string plaintext = "Hello Bob!";
       const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
 
-      auto encrypted = alice->wrap_message(bob_rdx, message_bytes);
+      auto encrypted = radix_relay_test::wrap_message(*alice, bob_rdx, message_bytes);
       auto [sender_rdx, decrypted, sent_at, should_republish] = radix_relay_test::unwrap_message(*bob, encrypted);
       CHECK(sender_rdx == alice_rdx);
 
@@ -240,7 +241,7 @@ TEST_CASE("signal::bridge unwrap_message leaves the published bundle usable", "[
       const std::string plaintext = "Hello Bob!";
       const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
 
-      auto encrypted = alice->wrap_message(bob_rdx, message_bytes);
+      auto encrypted = radix_relay_test::wrap_message(*alice, bob_rdx, message_bytes);
       auto result = radix_relay_test::unwrap_message(*bob, encrypted);
 
       std::string decrypted_str(result.plaintext.begin(), result.plaintext.end());
@@ -305,7 +306,7 @@ TEST_CASE("signal::bridge lets several people open sessions from one bundle", "[
       const std::string greeting = "Hello from " + sender_name;
 
       const auto received = radix_relay_test::unwrap_message(
-        *bob, sender->wrap_message(bob_rdx, std::vector<uint8_t>(greeting.begin(), greeting.end())));
+        *bob, radix_relay_test::wrap_message(*sender, bob_rdx, std::vector<uint8_t>(greeting.begin(), greeting.end())));
 
       CHECK(received.sender_rdx == sender->get_node_fingerprint());
       CHECK(std::string(received.plaintext.begin(), received.plaintext.end()) == greeting);
@@ -344,7 +345,7 @@ TEST_CASE("signal::bridge X3DH initial message from unknown sender", "[signal][w
       // Bob encrypts a message to Alice
       const std::string plaintext = "Hello Alice! I'm Bob.";
       const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
-      auto encrypted = bob->wrap_message(alice_rdx, message_bytes);
+      auto encrypted = radix_relay_test::wrap_message(*bob, alice_rdx, message_bytes);
 
       // CRITICAL: Alice has NEVER seen Bob before - no contact, no session
       // Alice has no contacts except potentially herself
@@ -386,7 +387,7 @@ TEST_CASE("signal::bridge X3DH initial message from unknown sender", "[signal][w
       // Assert: Alice can now reply to Bob using his RDX fingerprint
       const std::string response = "Hi Bob! Nice to meet you.";
       const std::vector<uint8_t> response_bytes(response.begin(), response.end());
-      auto response_encrypted = alice->wrap_message(bob_contact.rdx_fingerprint, response_bytes);
+      auto response_encrypted = radix_relay_test::wrap_message(*alice, bob_contact.rdx_fingerprint, response_bytes);
 
       // Bob can decrypt Alice's response
       auto bob_result = radix_relay_test::unwrap_message(*bob, response_encrypted);
@@ -397,7 +398,7 @@ TEST_CASE("signal::bridge X3DH initial message from unknown sender", "[signal][w
       // Both parties can now send messages without bundle republishing
       const std::string second_msg = "How are you?";
       const std::vector<uint8_t> second_bytes(second_msg.begin(), second_msg.end());
-      auto second_encrypted = bob->wrap_message(alice_rdx, second_bytes);
+      auto second_encrypted = radix_relay_test::wrap_message(*bob, alice_rdx, second_bytes);
       auto second_result = radix_relay_test::unwrap_message(*alice, second_encrypted);
 
       std::string second_decrypted(second_result.plaintext.begin(), second_result.plaintext.end());
@@ -441,7 +442,7 @@ TEST_CASE("signal::bridge message history storage", "[signal][wrapper][message-h
       const std::string plaintext = "Hello Bob!";
       const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
 
-      auto encrypted = alice->wrap_message(bob_rdx, message_bytes);
+      auto encrypted = radix_relay_test::wrap_message(*alice, bob_rdx, message_bytes);
       auto result = radix_relay_test::unwrap_message(*bob, encrypted);
       CHECK(result.plaintext == message_bytes);
 
@@ -472,13 +473,13 @@ TEST_CASE("signal::bridge message history storage", "[signal][wrapper][message-h
 
       const std::string msg1 = "First message";
       const std::vector<uint8_t> msg1_bytes(msg1.begin(), msg1.end());
-      std::ignore = alice->wrap_message(bob_rdx, msg1_bytes);
+      std::ignore = radix_relay_test::wrap_message(*alice, bob_rdx, msg1_bytes);
 
       std::this_thread::sleep_for(timestamp_gap);
 
       const std::string msg2 = "Second message";
       const std::vector<uint8_t> msg2_bytes(msg2.begin(), msg2.end());
-      std::ignore = alice->wrap_message(bob_rdx, msg2_bytes);
+      std::ignore = radix_relay_test::wrap_message(*alice, bob_rdx, msg2_bytes);
 
       auto conversations = alice->get_conversations(false);
       REQUIRE(conversations.size() == 1);
@@ -511,12 +512,12 @@ TEST_CASE("signal::bridge message history storage", "[signal][wrapper][message-h
 
       const std::string msg1 = "Message 1";
       const std::vector<uint8_t> msg1_bytes(msg1.begin(), msg1.end());
-      auto encrypted1 = alice->wrap_message(bob_rdx, msg1_bytes);
+      auto encrypted1 = radix_relay_test::wrap_message(*alice, bob_rdx, msg1_bytes);
       std::ignore = radix_relay_test::unwrap_message(*bob, encrypted1);
 
       const std::string msg2 = "Message 2";
       const std::vector<uint8_t> msg2_bytes(msg2.begin(), msg2.end());
-      auto encrypted2 = alice->wrap_message(bob_rdx, msg2_bytes);
+      auto encrypted2 = radix_relay_test::wrap_message(*alice, bob_rdx, msg2_bytes);
       std::ignore = radix_relay_test::unwrap_message(*bob, encrypted2);
 
       auto unread_count = bob->get_unread_count(alice_rdx);
@@ -544,11 +545,11 @@ TEST_CASE("signal::bridge message history storage", "[signal][wrapper][message-h
 
       const std::string msg1 = "Keep this";
       const std::vector<uint8_t> msg1_bytes(msg1.begin(), msg1.end());
-      std::ignore = alice->wrap_message(bob_rdx, msg1_bytes);
+      std::ignore = radix_relay_test::wrap_message(*alice, bob_rdx, msg1_bytes);
 
       const std::string msg2 = "Delete this";
       const std::vector<uint8_t> msg2_bytes(msg2.begin(), msg2.end());
-      std::ignore = alice->wrap_message(bob_rdx, msg2_bytes);
+      std::ignore = radix_relay_test::wrap_message(*alice, bob_rdx, msg2_bytes);
 
       auto messages = alice->get_conversation_messages(bob_rdx, message_limit, 0);
       REQUIRE(messages.size() == 2);
@@ -577,11 +578,11 @@ TEST_CASE("signal::bridge message history storage", "[signal][wrapper][message-h
 
       const std::string msg1 = "Message 1";
       const std::vector<uint8_t> msg1_bytes(msg1.begin(), msg1.end());
-      std::ignore = alice->wrap_message(bob_rdx, msg1_bytes);
+      std::ignore = radix_relay_test::wrap_message(*alice, bob_rdx, msg1_bytes);
 
       const std::string msg2 = "Message 2";
       const std::vector<uint8_t> msg2_bytes(msg2.begin(), msg2.end());
-      std::ignore = alice->wrap_message(bob_rdx, msg2_bytes);
+      std::ignore = radix_relay_test::wrap_message(*alice, bob_rdx, msg2_bytes);
 
       auto messages = alice->get_conversation_messages(bob_rdx, message_limit, 0);
       REQUIRE(messages.size() == 2);
@@ -612,7 +613,7 @@ TEST_CASE("signal::bridge message history storage", "[signal][wrapper][message-h
       for (std::uint32_t i = 0; i < message_limit; i++) {
         std::string msg = "Message " + std::to_string(i);
         const std::vector<uint8_t> msg_bytes(msg.begin(), msg.end());
-        [[maybe_unused]] auto encrypted = alice->wrap_message(bob_rdx, msg_bytes);
+        [[maybe_unused]] auto encrypted = radix_relay_test::wrap_message(*alice, bob_rdx, msg_bytes);
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
       }
 
@@ -641,13 +642,13 @@ TEST_CASE("signal::bridge message history storage", "[signal][wrapper][message-h
 
       const std::string msg1 = "First";
       const std::vector<uint8_t> msg1_bytes(msg1.begin(), msg1.end());
-      std::ignore = alice->wrap_message(bob_rdx, msg1_bytes);
+      std::ignore = radix_relay_test::wrap_message(*alice, bob_rdx, msg1_bytes);
 
       std::this_thread::sleep_for(std::chrono::milliseconds(2));
 
       const std::string msg2 = "Second";
       const std::vector<uint8_t> msg2_bytes(msg2.begin(), msg2.end());
-      std::ignore = alice->wrap_message(bob_rdx, msg2_bytes);
+      std::ignore = radix_relay_test::wrap_message(*alice, bob_rdx, msg2_bytes);
 
       auto messages = alice->get_conversation_messages(bob_rdx, message_limit, 0);
       REQUIRE(messages.size() == 2);
@@ -680,7 +681,7 @@ TEST_CASE("signal::bridge hides the sender of a message", "[signal][wrapper][pri
       alice->add_contact_and_establish_session_from_base64(bob_bundle["content"].get<std::string>(), "bob");
 
     const std::string plaintext = "meet at the bridge";
-    const auto event_json = alice->wrap_message(bob_rdx, { plaintext.begin(), plaintext.end() });
+    const auto event_json = radix_relay_test::wrap_message(*alice, bob_rdx, { plaintext.begin(), plaintext.end() });
     const auto event = nlohmann::json::parse(event_json);
 
     CHECK(event["kind"] == 1059);

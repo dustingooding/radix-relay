@@ -135,6 +135,11 @@ auto main(int argc, char **argv) -> int
       core::push_periodically(std::weak_ptr(session_queue), core::events::maintain_keys{}, key_maintenance_interval),
       boost::asio::detached);
 
+    constexpr auto message_retry_interval = std::chrono::minutes(5);
+    boost::asio::co_spawn(*io_context,
+      core::push_periodically(std::weak_ptr(session_queue), core::events::retry_messages{}, message_retry_interval),
+      boost::asio::detached);
+
     std::thread io_thread([&io_context]() -> void {
       spdlog::debug("io_context thread started");
       io_context->run();

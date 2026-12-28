@@ -58,13 +58,31 @@ public:
   [[nodiscard]] auto list_contacts() const -> std::vector<core::contact_info>;
 
   /**
-   * @brief Encrypts a message for a peer and wraps it in a Nostr event that hides who sent it.
+   * @brief Stores a message until a relay accepts it, also after a restart.
    *
-   * @param rdx Recipient's RDX fingerprint, alias, or Nostr pubkey
+   * @param peer Recipient's RDX fingerprint, alias, or Nostr pubkey
    * @param bytes Plaintext message bytes
-   * @return Signed Nostr event JSON, ready to publish
+   * @throws rust::Error if there is no session with the peer, or if the message is too long
    */
-  [[nodiscard]] auto wrap_message(const std::string &rdx, const std::vector<uint8_t> &bytes) const -> std::string;
+  auto queue_message(const std::string &peer, const std::vector<uint8_t> &bytes) const -> void;
+
+  /**
+   * @brief Encrypts queued messages and returns all that no relay has accepted.
+   *
+   * Must be called again before each attempt to publish. A message that waited for an hour is put into a new event,
+   * because its recipient may no longer look for the old one.
+   *
+   * @return Messages to publish, and messages that can never be sent
+   */
+  [[nodiscard]] auto prepare_messages() const -> prepared_messages;
+
+  /**
+   * @brief Records that a relay has accepted an event.
+   *
+   * @param event_id ID of any accepted event
+   * @return RDX fingerprint of the recipient, or std::nullopt if the event holds no message that was still waiting
+   */
+  [[nodiscard]] auto record_message_accepted(const std::string &event_id) const -> std::optional<std::string>;
 
   /**
    * @brief Unwraps and decrypts an incoming gift-wrap event.
