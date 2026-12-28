@@ -231,6 +231,7 @@ private:
         try {
           auto ok_response =
             co_await self->tracker_->template async_track<nostr::protocol::ok>(result.event_id, self->request_timeout_);
+          if (ok_response.accepted) { self->bridge_->record_bundle_accepted(result.event_id); }
           self->emit_presentation_event(
             core::events::bundle_published{ .event_id = result.event_id, .accepted = ok_response.accepted });
         } catch (const std::exception &e) {
@@ -376,17 +377,15 @@ private:
    */
   auto handle(const core::events::bundle_announcement_received &event) -> void
   {
-    auto rdx_fingerprint = bridge_->extract_rdx_from_bundle_base64(event.bundle_content);
-
     auto existing = std::ranges::find_if(
       discovered_bundles_, [&event](const auto &bundle) { return bundle.nostr_pubkey == event.pubkey; });
 
     if (existing != discovered_bundles_.end()) {
-      existing->rdx_fingerprint = rdx_fingerprint;
+      existing->rdx_fingerprint = event.rdx_fingerprint;
       existing->bundle_base64 = event.bundle_content;
       existing->event_id = event.event_id;
     } else {
-      discovered_bundles_.push_back(discovered_bundle{ .rdx_fingerprint = rdx_fingerprint,
+      discovered_bundles_.push_back(discovered_bundle{ .rdx_fingerprint = event.rdx_fingerprint,
         .nostr_pubkey = event.pubkey,
         .bundle_base64 = event.bundle_content,
         .event_id = event.event_id });
@@ -496,13 +495,7 @@ private:
             break;
           }
           case nostr::protocol::kind::bundle_announcement: {
-            nostr::events::incoming::bundle_announcement evt_inner{ nostr::protocol::event_data{ .id = event_data["id"],
-              .pubkey = event_data["pubkey"],
-              .created_at = event_data["created_at"],
-              .kind = event_data["kind"],
-              .tags = event_data["tags"],
-              .content = event_data["content"],
-              .sig = event_data["sig"] } };
+            const nostr::events::incoming::bundle_announcement evt_inner{ event_data.dump() };
 
             if (auto result = handler_.handle(evt_inner)) {
               std::visit(
@@ -608,9 +601,10 @@ private:
   }
 
   /**
-   * @brief Rotates old keys and republishes the bundle if any changed.
+   * @brief Rotates old keys, and publishes the bundle again unless a relay has accepted one with the newest keys.
    *
-   * Does nothing while disconnected, because the new bundle could not be published. Connecting runs it again.
+   * Never publishes a bundle for a user who did not ask for it, or who withdrew it. Does nothing while disconnected,
+   * because the new bundle could not be published. Connecting runs it again.
    *
    * @param evt Key maintenance request
    */
@@ -618,10 +612,10 @@ private:
   {
     if (not connected_) { return; }
 
-    auto maintenance_result = bridge_->perform_key_maintenance();
+    std::ignore = bridge_->perform_key_maintenance();
 
-    if (maintenance_result.signed_pre_key_rotated or maintenance_result.kyber_pre_key_rotated) {
-      spdlog::info("[session_orchestrator] Keys rotated, republishing bundle");
+    if (bridge_->needs_bundle_publication()) {
+      spdlog::info("[session_orchestrator] No relay holds our newest keys, publishing bundle");
       handle(core::events::publish_identity{});
     }
   }

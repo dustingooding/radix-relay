@@ -17,6 +17,8 @@ struct test_double_signal_bridge
   std::string fingerprint_to_return = "RDX:test_fingerprint";
   mutable std::vector<radix_relay::core::contact_info> contacts_to_return;
   mutable std::uint64_t messages_synced_at = 0;
+  mutable std::string accepted_bundle_id;
+  bool bundle_needs_publication = false;
   std::string alias_error;///< Makes assign_contact_alias throw unless empty
   std::string wrap_error;///< Makes wrap_message throw unless empty
 
@@ -98,10 +100,23 @@ struct test_double_signal_bridge
     })";
   }
 
-  auto extract_rdx_from_bundle_base64(const std::string & /*bundle_base64*/) const -> std::string
+  auto read_bundle_announcement(const std::string & /*event_json*/) const
+    -> std::optional<radix_relay::signal::bundle_announcement_t>
   {
-    called_methods.push_back("extract_rdx_from_bundle_base64");
-    return "RDX:extracted_fingerprint";
+    called_methods.push_back("read_bundle_announcement");
+    return std::nullopt;
+  }
+
+  auto record_bundle_accepted(const std::string &event_id) const -> void
+  {
+    called_methods.push_back("record_bundle_accepted");
+    accepted_bundle_id = event_id;
+  }
+
+  auto needs_bundle_publication() const -> bool
+  {
+    called_methods.push_back("needs_bundle_publication");
+    return bundle_needs_publication;
   }
 
   auto assign_contact_alias(const std::string & /*rdx*/, const std::string & /*alias*/) const -> void
@@ -155,12 +170,7 @@ struct test_double_signal_bridge
   auto perform_key_maintenance() const -> radix_relay::signal::key_maintenance_result
   {
     called_methods.push_back("perform_key_maintenance");
-    return maintenance_result;
-  }
-
-  auto set_maintenance_result(radix_relay::signal::key_maintenance_result result) -> void
-  {
-    maintenance_result = result;
+    return { .signed_pre_key_rotated = false, .kyber_pre_key_rotated = false, .pre_keys_replenished = false };
   }
 
   auto get_conversation_messages(const std::string &rdx_fingerprint,
@@ -219,12 +229,6 @@ struct test_double_signal_bridge
   mutable std::uint64_t marked_read_up_to_timestamp = 0;
 
 private:
-  radix_relay::signal::key_maintenance_result maintenance_result{
-    .signed_pre_key_rotated = false,
-    .kyber_pre_key_rotated = false,
-    .pre_keys_replenished = false,
-  };
-
   static auto conversation_id_for_rdx(const std::string &rdx) -> std::int64_t
   {
     return static_cast<std::int64_t>(std::hash<std::string>{}(rdx) % 1000);

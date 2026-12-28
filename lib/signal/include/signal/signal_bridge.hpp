@@ -85,12 +85,30 @@ public:
     const std::string &alias) const -> std::string;
 
   /**
-   * @brief Extracts RDX fingerprint from a prekey bundle.
+   * @brief Checks a bundle announcement that a relay delivered.
    *
-   * @param bundle_base64 Base64-encoded prekey bundle
-   * @return RDX fingerprint
+   * Rejects events that are forged or older than the latest one from the same author, even after a restart.
+   *
+   * @param event_json Complete Nostr event
+   * @return What changed for the author's bundle, or std::nullopt if nothing did
+   * @throws rust::Error if the event is not genuine
    */
-  [[nodiscard]] auto extract_rdx_from_bundle_base64(const std::string &bundle_base64) const -> std::string;
+  [[nodiscard]] auto read_bundle_announcement(const std::string &event_json) const
+    -> std::optional<bundle_announcement_t>;
+
+  /**
+   * @brief Records that a relay holds one of our bundle announcements.
+   *
+   * @param event_id ID of the accepted event
+   */
+  auto record_bundle_accepted(const std::string &event_id) const -> void;
+
+  /**
+   * @brief Checks whether our bundle must be published (again).
+   *
+   * @return true if the user wants to be found, but no relay has accepted a bundle with our newest keys
+   */
+  [[nodiscard]] auto needs_bundle_publication() const -> bool;
 
   /**
    * @brief Generates a signed prekey bundle announcement.

@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <signal_bridge_cxx/lib.h>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace radix_relay::signal {
@@ -42,6 +43,27 @@ struct bundle_info
   std::uint32_t signed_pre_key_id{};///< Signed prekey ID included in bundle
   std::uint32_t kyber_pre_key_id{};///< Kyber PQ prekey ID included in bundle
 };
+
+/**
+ * @brief A genuine bundle that a peer currently publishes.
+ */
+struct published_bundle
+{
+  std::string nostr_pubkey;///< Nostr public key of the owner, who also published it
+  std::string rdx_fingerprint;///< RDX fingerprint of the owner
+  std::string bundle_base64;///< Base64-encoded prekey bundle
+  std::string event_id;///< ID of the Nostr event that announced it
+};
+
+/**
+ * @brief Notice that a peer no longer publishes a usable bundle.
+ */
+struct removed_bundle
+{
+  std::string nostr_pubkey;///< Nostr public key of the peer
+};
+
+using bundle_announcement_t = std::variant<published_bundle, removed_bundle>;
 
 /**
  * @brief A stored message from history.

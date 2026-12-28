@@ -4,18 +4,17 @@
 #include <bit>
 #include <concepts/signal_bridge.hpp>
 #include <core/events.hpp>
-#include <core/semver_utils.hpp>
 #include <internal_use_only/config.hpp>
 #include <iterator>
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <nostr/events.hpp>
 #include <nostr/protocol.hpp>
-#include <nostr/semver_utils.hpp>
 #include <optional>
 #include <spdlog/spdlog.h>
 #include <stdexcept>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace radix_relay::nostr {
@@ -72,26 +71,23 @@ public:
    * @brief Handles an incoming bundle announcement event.
    *
    * @param event Bundle announcement from Nostr relay
-   * @return bundle_announcement_received if non-empty, bundle_announcement_removed if empty, std::nullopt on version
-   * mismatch
+   * @return bundle_announcement_received for a usable bundle, bundle_announcement_removed if the author no longer
+   * publishes one, std::nullopt if the event changes nothing
    */
-  [[nodiscard]] static auto handle(const nostr::events::incoming::bundle_announcement &event) -> std::optional<
+  [[nodiscard]] auto handle(const nostr::events::incoming::bundle_announcement &event) const -> std::optional<
     std::variant<core::events::bundle_announcement_received, core::events::bundle_announcement_removed>>
   {
-    auto version = nostr::extract_version_from_tags(event.tags);
-    if (not version.has_value()) { return std::nullopt; }
+    const auto announcement = bridge_->read_bundle_announcement(event.event_json);
+    if (not announcement.has_value()) { return std::nullopt; }
 
-    if (not core::is_version_compatible(version.value(), protocol::bundle_announcement_minimum_version)) {
-      return std::nullopt;
+    if (const auto *bundle = std::get_if<signal::published_bundle>(&*announcement)) {
+      return core::events::bundle_announcement_received{ .pubkey = bundle->nostr_pubkey,
+        .rdx_fingerprint = bundle->rdx_fingerprint,
+        .bundle_content = bundle->bundle_base64,
+        .event_id = bundle->event_id };
     }
-
-    if (event.content.empty()) {
-      return core::events::bundle_announcement_removed{ .pubkey = event.pubkey, .event_id = event.id };
-    }
-
-    return core::events::bundle_announcement_received{
-      .pubkey = event.pubkey, .bundle_content = event.content, .event_id = event.id
-    };
+    return core::events::bundle_announcement_removed{ .pubkey =
+                                                        std::get<signal::removed_bundle>(*announcement).nostr_pubkey };
   }
 
   /**

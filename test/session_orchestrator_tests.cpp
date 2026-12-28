@@ -3,6 +3,7 @@
 #include <async/async_queue.hpp>
 #include <bit>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <chrono>
 #include <core/events.hpp>
 #include <ctime>
@@ -615,9 +616,11 @@ TEST_CASE("session_orchestrator stores discovered bundle identities", "[session_
   auto bob_pubkey = bob_announcement_json["pubkey"].template get<std::string>();
   auto bob_event_id = bob_announcement_json["id"].template get<std::string>();
 
-  const core::events::session_orchestrator::in_t event = core::events::bundle_announcement_received{
-    .pubkey = bob_pubkey, .bundle_content = bob_bundle_base64, .event_id = bob_event_id
-  };
+  const core::events::session_orchestrator::in_t event =
+    core::events::bundle_announcement_received{ .pubkey = bob_pubkey,
+      .rdx_fingerprint = bob.bridge->get_node_fingerprint(),
+      .bundle_content = bob_bundle_base64,
+      .event_id = bob_event_id };
 
   alice.in_queue->push(event);
 
@@ -674,9 +677,11 @@ TEST_CASE("session_orchestrator removes bundle when bundle_announcement_removed 
   auto bob_pubkey = bob_announcement_json["pubkey"].template get<std::string>();
   auto bob_event_id = bob_announcement_json["id"].template get<std::string>();
 
-  const core::events::session_orchestrator::in_t bundle_event = core::events::bundle_announcement_received{
-    .pubkey = bob_pubkey, .bundle_content = bob_bundle_base64, .event_id = bob_event_id
-  };
+  const core::events::session_orchestrator::in_t bundle_event =
+    core::events::bundle_announcement_received{ .pubkey = bob_pubkey,
+      .rdx_fingerprint = bob.bridge->get_node_fingerprint(),
+      .bundle_content = bob_bundle_base64,
+      .event_id = bob_event_id };
 
   alice.in_queue->push(bundle_event);
 
@@ -708,7 +713,7 @@ TEST_CASE("session_orchestrator removes bundle when bundle_announcement_removed 
   }
 
   const core::events::session_orchestrator::in_t removal_event =
-    core::events::bundle_announcement_removed{ .pubkey = bob_pubkey, .event_id = "removal_event_id" };
+    core::events::bundle_announcement_removed{ .pubkey = bob_pubkey };
 
   alice.in_queue->push(removal_event);
 
@@ -760,9 +765,11 @@ TEST_CASE("session_orchestrator updates bundle when duplicate bundle_announcemen
   auto bob_pubkey = bob_announcement_1_json["pubkey"].template get<std::string>();
   auto bob_event_id_1 = bob_announcement_1_json["id"].template get<std::string>();
 
-  const core::events::session_orchestrator::in_t bundle_event_1 = core::events::bundle_announcement_received{
-    .pubkey = bob_pubkey, .bundle_content = bob_bundle_base64_1, .event_id = bob_event_id_1
-  };
+  const core::events::session_orchestrator::in_t bundle_event_1 =
+    core::events::bundle_announcement_received{ .pubkey = bob_pubkey,
+      .rdx_fingerprint = bob.bridge->get_node_fingerprint(),
+      .bundle_content = bob_bundle_base64_1,
+      .event_id = bob_event_id_1 };
 
   alice.in_queue->push(bundle_event_1);
 
@@ -780,9 +787,11 @@ TEST_CASE("session_orchestrator updates bundle when duplicate bundle_announcemen
   auto bob_bundle_base64_2 = bob_announcement_2_json["content"].template get<std::string>();
   auto bob_event_id_2 = bob_announcement_2_json["id"].template get<std::string>();
 
-  const core::events::session_orchestrator::in_t bundle_event_2 = core::events::bundle_announcement_received{
-    .pubkey = bob_pubkey, .bundle_content = bob_bundle_base64_2, .event_id = bob_event_id_2
-  };
+  const core::events::session_orchestrator::in_t bundle_event_2 =
+    core::events::bundle_announcement_received{ .pubkey = bob_pubkey,
+      .rdx_fingerprint = bob.bridge->get_node_fingerprint(),
+      .bundle_content = bob_bundle_base64_2,
+      .event_id = bob_event_id_2 };
 
   alice.in_queue->push(bundle_event_2);
 
@@ -834,11 +843,13 @@ TEST_CASE("session_orchestrator establishes session when trusting discovered ide
   auto bob_bundle_base64 = bob_announcement_json["content"].template get<std::string>();
   auto bob_pubkey = bob_announcement_json["pubkey"].template get<std::string>();
   auto bob_event_id = bob_announcement_json["id"].template get<std::string>();
-  auto bob_rdx = alice.bridge->extract_rdx_from_bundle_base64(bob_bundle_base64);
+  auto bob_rdx = bob.bridge->get_node_fingerprint();
 
-  const core::events::session_orchestrator::in_t bundle_event = core::events::bundle_announcement_received{
-    .pubkey = bob_pubkey, .bundle_content = bob_bundle_base64, .event_id = bob_event_id
-  };
+  const core::events::session_orchestrator::in_t bundle_event =
+    core::events::bundle_announcement_received{ .pubkey = bob_pubkey,
+      .rdx_fingerprint = bob.bridge->get_node_fingerprint(),
+      .bundle_content = bob_bundle_base64,
+      .event_id = bob_event_id };
 
   alice.in_queue->push(bundle_event);
 
@@ -1074,8 +1085,7 @@ TEST_CASE("session_orchestrator republishes bundle on connection if keys rotated
 {
   const test_double_fixture_t fixture;
 
-  fixture.bridge->set_maintenance_result(
-    { .signed_pre_key_rotated = true, .kyber_pre_key_rotated = false, .pre_keys_replenished = false });
+  fixture.bridge->bundle_needs_publication = true;
 
   fixture.in_queue->push(core::events::transport::connected{
     .url = "wss://relay.example.com", .type = core::events::transport_type::internet });
@@ -1101,6 +1111,26 @@ TEST_CASE("session_orchestrator republishes bundle on connection if keys rotated
   }
 
   CHECK(found_bundle);
+}
+
+TEST_CASE("session_orchestrator records that a relay accepted the bundle", "[session_orchestrator][maintenance]")
+{
+  const auto accepted = GENERATE(true, false);
+  // Long enough that a slow machine cannot reach it before the relay's answer is processed
+  const test_double_fixture_t fixture{ "", std::chrono::minutes(1) };
+  const auto process = [&fixture](const core::events::session_orchestrator::in_t &event) -> void {
+    fixture.in_queue->push(event);
+    boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
+    fixture.io_context->restart();
+    fixture.io_context->poll();
+  };
+
+  process(core::events::publish_identity{});
+  CHECK_FALSE(fixture.bridge->was_called("record_bundle_accepted"));
+
+  const auto answer = nlohmann::json::array({ "OK", "test_bundle_event_id", accepted, "" }).dump();
+  process(core::events::transport::bytes_received{ .bytes = string_to_bytes(answer) });
+  CHECK(fixture.bridge->accepted_bundle_id == (accepted ? "test_bundle_event_id" : ""));
 }
 
 TEST_CASE("session_orchestrator maintains keys on request only while connected", "[session_orchestrator][maintenance]")
@@ -1283,8 +1313,8 @@ TEST_CASE("session_orchestrator reports a new session although its alias is take
 
   boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run(), boost::asio::detached);
   fixture.in_queue->push(events::bundle_announcement_received{
-    .pubkey = "npub_new", .bundle_content = "bundle", .event_id = "bundle_event" });
-  fixture.in_queue->push(events::trust{ .peer = "RDX:extracted_fingerprint", .alias = "phone" });
+    .pubkey = "npub_new", .rdx_fingerprint = "RDX:new", .bundle_content = "bundle", .event_id = "bundle_event" });
+  fixture.in_queue->push(events::trust{ .peer = "RDX:new", .alias = "phone" });
   fixture.io_context->poll();
 
   const auto answer = fixture.presentation_out_queue->try_pop();

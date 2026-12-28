@@ -134,14 +134,17 @@ TEST_CASE("Signal Bridge Performance Benchmarks", "[benchmark][signal]")
     std::filesystem::remove(db_path);
     auto bridge = std::make_shared<radix_relay::signal::bridge>(db_path);
 
-    const auto bundle_info = bridge->generate_prekey_bundle_announcement("bench-0.1.0");
-    const auto bundle_parsed = nlohmann::json::parse(bundle_info.announcement_json);
-    const std::string bundle_base64 = bundle_parsed["content"].template get<std::string>();
+    const auto reader_path = (std::filesystem::temp_directory_path() / "bench_bundle_reader.db").string();
+    std::filesystem::remove(reader_path);
+    auto reader = std::make_shared<radix_relay::signal::bridge>(reader_path);
+    const auto announcement = bridge->generate_prekey_bundle_announcement("1.0.0").announcement_json;
 
-    BENCHMARK("Extract RDX from bundle") { return bridge->extract_rdx_from_bundle_base64(bundle_base64); };
+    BENCHMARK("Read bundle announcement") { return reader->read_bundle_announcement(announcement); };
 
     bridge.reset();
+    reader.reset();
     std::filesystem::remove(db_path);
+    std::filesystem::remove(reader_path);
   }
 }
 

@@ -52,7 +52,15 @@ struct noop_bridge
 
   static auto generate_empty_bundle_announcement(const std::string & /*version*/) -> std::string { return "{}"; }
 
-  static auto extract_rdx_from_bundle_base64(const std::string & /*bundle*/) -> std::string { return "RDX:extracted"; }
+  static auto read_bundle_announcement(const std::string & /*event_json*/)
+    -> std::optional<radix_relay::signal::bundle_announcement_t>
+  {
+    return std::nullopt;
+  }
+
+  static auto record_bundle_accepted(const std::string & /*event_id*/) -> void {}
+
+  static auto needs_bundle_publication() -> bool { return false; }
 
   static auto assign_contact_alias(const std::string & /*rdx*/, const std::string & /*alias*/) -> void {}
 
