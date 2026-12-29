@@ -147,7 +147,7 @@ struct test_double_signal_bridge
 
   auto forget_relay(const std::string &relay_url) const -> void { std::erase(relays, relay_url); }
 
-  auto saved_relays() const -> std::vector<std::string> { return relays; }
+  auto saved_relays() const -> const std::vector<std::string> & { return relays; }
 
   auto needs_new_bundle() const -> bool
   {
