@@ -23,8 +23,9 @@ concept signal_bridge = requires(T bridge,
   const std::string &version,
   const std::string &content,
   const std::vector<uint8_t> &bytes,
+  const std::string &relay_url,
   const std::string &subscription_id,
-  std::uint64_t since_timestamp) {
+  const std::vector<std::string> &events) {
   // Identity and session management
   { bridge.get_node_fingerprint() } -> std::convertible_to<std::string>;
   { bridge.list_contacts() } -> std::convertible_to<std::vector<radix_relay::core::contact_info>>;
@@ -41,8 +42,9 @@ concept signal_bridge = requires(T bridge,
   // Bundle generation
   { bridge.generate_prekey_bundle_announcement(version) } -> std::convertible_to<radix_relay::signal::bundle_info>;
   { bridge.generate_empty_bundle_announcement(version) } -> std::convertible_to<std::string>;
-  { bridge.record_bundle_accepted(content) } -> std::same_as<void>;
-  { bridge.needs_bundle_publication() } -> std::convertible_to<bool>;
+  { bridge.announcement_for_relay(relay_url) } -> std::convertible_to<std::optional<std::string>>;
+  { bridge.record_announcement_accepted(relay_url, content) } -> std::same_as<void>;
+  { bridge.needs_new_bundle() } -> std::convertible_to<bool>;
 
   // Bundles of others
   {
@@ -57,8 +59,10 @@ concept signal_bridge = requires(T bridge,
   { bridge.sign_nostr_event(content) } -> std::convertible_to<std::string>;
 
   // Nostr subscription
-  { bridge.create_subscription_for_self(subscription_id, since_timestamp) } -> std::convertible_to<std::string>;
-  { bridge.record_messages_synced(since_timestamp) } -> std::same_as<void>;
+  { bridge.start_message_sync(relay_url, subscription_id) } -> std::convertible_to<std::string>;
+  {
+    bridge.continue_message_sync(relay_url, subscription_id, events)
+  } -> std::convertible_to<std::optional<std::string>>;
 
   // Key maintenance
   { bridge.perform_key_maintenance() } -> std::convertible_to<radix_relay::signal::key_maintenance_result>;

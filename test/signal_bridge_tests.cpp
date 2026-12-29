@@ -126,7 +126,7 @@ TEST_CASE("signal::bridge encryption/decryption", "[signal][wrapper][encryption]
       const std::vector<uint8_t> message_bytes(plaintext.begin(), plaintext.end());
 
       auto encrypted = radix_relay_test::wrap_message(*alice, bob_rdx, message_bytes);
-      auto [sender_rdx, decrypted, sent_at, should_republish] = radix_relay_test::unwrap_message(*bob, encrypted);
+      auto [sender_rdx, decrypted, sent_at] = radix_relay_test::unwrap_message(*bob, encrypted);
       CHECK(sender_rdx == alice_rdx);
 
       std::string decrypted_str(decrypted.begin(), decrypted.end());
@@ -247,7 +247,6 @@ TEST_CASE("signal::bridge unwrap_message leaves the published bundle usable", "[
       std::string decrypted_str(result.plaintext.begin(), result.plaintext.end());
       CHECK(decrypted_str == plaintext);
       CHECK(result.sender_rdx == alice->get_node_fingerprint());
-      CHECK_FALSE(result.should_republish_bundle);
     }
     std::filesystem::remove(alice_db);
     std::filesystem::remove(bob_db);
@@ -310,7 +309,6 @@ TEST_CASE("signal::bridge lets several people open sessions from one bundle", "[
 
       CHECK(received.sender_rdx == sender->get_node_fingerprint());
       CHECK(std::string(received.plaintext.begin(), received.plaintext.end()) == greeting);
-      CHECK_FALSE(received.should_republish_bundle);
     }
   }
 
@@ -365,8 +363,6 @@ TEST_CASE("signal::bridge X3DH initial message from unknown sender", "[signal][w
       std::string decrypted_str(result.plaintext.begin(), result.plaintext.end());
       CHECK(decrypted_str == plaintext);
 
-      // Assert: Pre-key was consumed (should republish bundle)
-      CHECK_FALSE(result.should_republish_bundle);
 
       // Assert: Bob is now in Alice's contacts (one more than before)
       auto alice_contacts_after = alice->list_contacts();
@@ -403,9 +399,6 @@ TEST_CASE("signal::bridge X3DH initial message from unknown sender", "[signal][w
 
       std::string second_decrypted(second_result.plaintext.begin(), second_result.plaintext.end());
       CHECK(second_decrypted == second_msg);
-
-      // Pre-key should NOT be consumed on subsequent messages
-      CHECK_FALSE(second_result.should_republish_bundle);
     }
     std::filesystem::remove(alice_db);
     std::filesystem::remove(bob_db);

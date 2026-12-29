@@ -7,7 +7,8 @@ mod legacy_schema;
 
 use base64::Engine;
 use lotl::integrations::nostr::{
-    NostrAnnouncement, NostrBundleInfo, NostrConfig, NostrReceiveResult, NostrVersionRequirement,
+    NostrAnnouncement, NostrBundleInfo, NostrBundleState, NostrConfig, NostrHistoryPager,
+    NostrReceiveResult, NostrVersionRequirement,
 };
 use lotl::message_history::{
     self, DeliveryStatus, ExtendedConversationRecord, MessageType, StoredMessage,
@@ -19,7 +20,6 @@ use lotl::storage_trait::{
 use lotl::types::MessageDirection;
 use lotl::{Config as LotlConfig, Lotl};
 use nostr::{EventBuilder, Keys, Kind, Tag};
-use rusqlite::OptionalExtension;
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -32,16 +32,21 @@ const RADIX_VERSION_TAG: &str = "radix_version";
 const MINIMUM_BUNDLE_VERSION: &str = "0.6.0";
 const GIFT_WRAP_KIND: u32 = 1059;
 
-/// Setting that says whether the user wants to be found through a published bundle
-const BUNDLE_WANTED: &str = "bundle_wanted";
-/// Setting in which earlier versions kept the time of the last message sync
-const LEGACY_SYNC_TIME: &str = "last_message_timestamp";
-
 /// Main bridge between C++ and Rust Signal Protocol implementation.
 /// Wraps the lotl library with Radix-specific configuration.
 pub struct SignalBridge {
     lotl: Lotl,
     nostr_config: NostrConfig,
+    /// By relay URL
+    message_syncs: HashMap<String, MessageSync>,
+}
+
+/// Progress in fetching the messages that a relay has stored for us
+struct MessageSync {
+    /// When the first request was made, in seconds since the Unix epoch
+    subscribed_at: u64,
+    since: Option<u64>,
+    pager: NostrHistoryPager,
 }
 
 /// Message unwrapped from a Nostr event
@@ -51,7 +56,6 @@ pub struct ReceivedMessage {
     pub plaintext: Vec<u8>,
     /// When the sender sent it, in milliseconds since the Unix epoch
     pub timestamp: u64,
-    pub should_republish_bundle: bool,
 }
 
 impl SignalBridge {
@@ -70,75 +74,16 @@ impl SignalBridge {
         legacy_schema::migrate(db_path)?;
         let lotl = Lotl::new(config).await?;
 
-        // Create app-specific tables not managed by lotl
-        {
-            let conn = lotl.connection();
-            let conn = conn.lock().unwrap();
-
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS settings (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL,
-                    updated_at INTEGER DEFAULT (strftime('%s', 'now'))
-                )",
-                [],
-            )
-            .map_err(|e| SignalBridgeError::Storage(e.to_string()))?;
-        }
-
         let nostr_config = NostrConfig {
             derivation_context: RADIX_NOSTR_DERIVATION_CONTEXT.to_string(),
             bundle_tag: RADIX_BUNDLE_TAG.to_string(),
         };
 
-        let bridge = Self { lotl, nostr_config };
-        bridge.move_sync_time_to_lotl()?;
-        Ok(bridge)
-    }
-
-    fn move_sync_time_to_lotl(&self) -> Result<(), SignalBridgeError> {
-        let Some(synced_at) = self.setting(LEGACY_SYNC_TIME)? else {
-            return Ok(());
-        };
-        let synced_at = synced_at
-            .parse()
-            .map_err(|e: std::num::ParseIntError| SignalBridgeError::Storage(e.to_string()))?;
-        self.lotl.record_nostr_sync(synced_at)?;
-        self.remove_setting(LEGACY_SYNC_TIME)
-    }
-
-    fn setting(&self, key: &str) -> Result<Option<String>, SignalBridgeError> {
-        let conn = self.lotl.connection();
-        let conn = conn.lock().unwrap();
-        conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
-            row.get(0)
+        Ok(Self {
+            lotl,
+            nostr_config,
+            message_syncs: HashMap::new(),
         })
-        .optional()
-        .map_err(|e| SignalBridgeError::Storage(e.to_string()))
-    }
-
-    fn store_setting(&self, key: &str, value: &str) -> Result<(), SignalBridgeError> {
-        let conn = self.lotl.connection();
-        let conn = conn.lock().unwrap();
-        conn.execute(
-            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
-            [key, value],
-        )
-        .map_err(|e| SignalBridgeError::Storage(e.to_string()))?;
-        Ok(())
-    }
-
-    fn remove_setting(&self, key: &str) -> Result<(), SignalBridgeError> {
-        let conn = self.lotl.connection();
-        let conn = conn.lock().unwrap();
-        conn.execute("DELETE FROM settings WHERE key = ?1", [key])
-            .map_err(|e| SignalBridgeError::Storage(e.to_string()))?;
-        Ok(())
-    }
-
-    /// Records when the relay had delivered every message stored for us
-    fn record_messages_synced(&self, timestamp: u64) -> Result<(), SignalBridgeError> {
-        Ok(self.lotl.record_nostr_sync(timestamp)?)
     }
 
     /// Stores a message in the history and in the queue of messages to send, both or neither
@@ -314,7 +259,6 @@ impl SignalBridge {
             sender_rdx: message.fingerprint,
             plaintext: message.plaintext,
             timestamp: message.sent_at_ms,
-            should_republish_bundle: message.pre_key_consumed && self.is_bundle_wanted()?,
         }))
     }
 
@@ -378,7 +322,7 @@ impl SignalBridge {
             .clear_all_kyber_pre_keys()
             .await?;
         storage.identity_store().clear_local_identity().await?;
-        self.remove_setting(BUNDLE_WANTED)?;
+        self.message_syncs.clear();
 
         // Re-create lotl to regenerate identity
         let config = self.lotl.config().clone();
@@ -406,38 +350,63 @@ impl SignalBridge {
             })
     }
 
-    /// Creates a subscription for messages to us
+    /// Starts to fetch the messages that a relay has stored for us
     ///
-    /// Without an explicit `since_timestamp`, it starts from the last sync. That start is moved
-    /// back, because senders randomize the public timestamps of their events.
-    pub fn create_subscription_for_self(
+    /// Returns the first request. It also subscribes to new messages. When the relay has delivered
+    /// its stored events, pass them to [`continue_message_sync`](Self::continue_message_sync).
+    pub fn start_message_sync(
+        &mut self,
+        relay_url: &str,
+        subscription_id: &str,
+    ) -> Result<String, SignalBridgeError> {
+        let since = self.lotl.nostr_subscription_start(relay_url)?;
+        let sync = MessageSync {
+            subscribed_at: unix_time_ms()? / 1000,
+            since,
+            pager: NostrHistoryPager::new(since),
+        };
+        self.message_syncs.insert(relay_url.to_string(), sync);
+        self.message_request(subscription_id, since, None)
+    }
+
+    /// Returns the request for the next older messages, or `None` if the relay has delivered all
+    ///
+    /// `events` holds every event that the relay delivered for the last request. Pass them only
+    /// after they were processed, because the relay is not asked for them again.
+    pub fn continue_message_sync(
+        &mut self,
+        relay_url: &str,
+        subscription_id: &str,
+        events: &[String],
+    ) -> Result<Option<String>, SignalBridgeError> {
+        let Some(sync) = self.message_syncs.get_mut(relay_url) else {
+            return Ok(None);
+        };
+        let since = sync.since;
+        if let Some(until) = sync.pager.next_until(events) {
+            return self
+                .message_request(subscription_id, since, Some(until))
+                .map(Some);
+        }
+        self.lotl.record_nostr_sync(relay_url, sync.subscribed_at)?;
+        self.message_syncs.remove(relay_url);
+        Ok(None)
+    }
+
+    fn message_request(
         &self,
         subscription_id: &str,
-        since_timestamp: u64,
+        since: Option<u64>,
+        until: Option<u64>,
     ) -> Result<String, SignalBridgeError> {
-        let keys = self.derive_nostr_keys()?;
-        let our_pubkey = keys.public_key().to_hex();
-
-        let since = if since_timestamp > 0 {
-            Some(since_timestamp)
-        } else {
-            self.lotl.nostr_subscription_start()?
-        };
-
-        let mut filter = serde_json::json!({
-            "kinds": [GIFT_WRAP_KIND],
-            "#p": [our_pubkey]
-        });
-
-        if let Some(since) = since {
-            filter
-                .as_object_mut()
-                .unwrap()
-                .insert("since".to_string(), serde_json::json!(since));
+        let our_pubkey = self.derive_nostr_keys()?.public_key().to_hex();
+        let mut filter = serde_json::json!({ "kinds": [GIFT_WRAP_KIND], "#p": [our_pubkey] });
+        for (name, limit) in [("since", since), ("until", until)] {
+            if let Some(limit) = limit {
+                filter[name] = limit.into();
+            }
         }
-
-        let subscription = serde_json::json!(["REQ", subscription_id, filter]);
-        Ok(subscription.to_string())
+        Ok(serde_json::json!(["REQ", subscription_id, filter]).to_string())
     }
 
     pub async fn generate_prekey_bundle_announcement(
@@ -460,7 +429,6 @@ impl SignalBridge {
             Some("self".to_string()),
             &self.nostr_config,
         )?;
-        self.store_setting(BUNDLE_WANTED, "1")?;
 
         Ok(ffi::BundleInfo {
             announcement_json: announcement.event_json,
@@ -473,31 +441,44 @@ impl SignalBridge {
         &self,
         project_version: &str,
     ) -> Result<String, SignalBridgeError> {
-        let event_json = self
+        Ok(self
             .lotl
-            .withdraw_nostr_bundle(&[version_tag(project_version)], &self.nostr_config)?;
-        self.store_setting(BUNDLE_WANTED, "0")?;
-        Ok(event_json)
+            .withdraw_nostr_bundle(&[version_tag(project_version)], &self.nostr_config)?)
     }
 
-    /// Records that a relay holds the bundle from
-    /// [`generate_prekey_bundle_announcement`](Self::generate_prekey_bundle_announcement)
-    pub fn record_bundle_accepted(&self, event_id: &str) -> Result<(), SignalBridgeError> {
-        Ok(self.lotl.record_nostr_announcement_accepted(event_id)?)
+    /// Returns our bundle announcement or its withdrawal, unless the relay has accepted it already
+    pub fn announcement_for_relay(
+        &self,
+        relay_url: &str,
+    ) -> Result<Option<String>, SignalBridgeError> {
+        Ok(self
+            .lotl
+            .nostr_announcement_for_relay(relay_url, &self.nostr_config)?)
     }
 
-    /// Checks whether the user wants to be found, but no relay has accepted our newest keys
-    pub fn needs_bundle_publication(&self) -> Result<bool, SignalBridgeError> {
-        Ok(self.is_bundle_wanted()? && !self.lotl.is_nostr_bundle_current(&self.nostr_config)?)
+    /// Records that a relay accepted an event from
+    /// [`announcement_for_relay`](Self::announcement_for_relay)
+    pub fn record_announcement_accepted(
+        &self,
+        relay_url: &str,
+        event_id: &str,
+    ) -> Result<(), SignalBridgeError> {
+        Ok(self
+            .lotl
+            .record_nostr_announcement_accepted(relay_url, event_id)?)
     }
 
-    fn is_bundle_wanted(&self) -> Result<bool, SignalBridgeError> {
-        if let Some(wanted) = self.setting(BUNDLE_WANTED)? {
-            return Ok(wanted == "1");
-        }
-        // All that earlier versions stored about a published bundle is a contact for ourselves
-        let own_fingerprint = self.lotl.get_fingerprint()?;
-        Ok(self.lotl.lookup_contact(&own_fingerprint)?.is_some())
+    /// Checks whether the user wants to be found, but our bundle does not hold our newest keys
+    pub fn needs_new_bundle(&self) -> Result<bool, SignalBridgeError> {
+        Ok(match self.lotl.nostr_bundle_state(&self.nostr_config)? {
+            NostrBundleState::NeedsReplacing => true,
+            NostrBundleState::Current | NostrBundleState::Withdrawn => false,
+            NostrBundleState::NeverAnnounced => {
+                // All that versions before 0.7 stored about a bundle is a contact for ourselves
+                let own_fingerprint = self.lotl.get_fingerprint()?;
+                self.lotl.lookup_contact(&own_fingerprint)?.is_some()
+            }
+        })
     }
 
     /// Checks a bundle announcement that a relay delivered
@@ -877,7 +858,6 @@ mod ffi {
         pub sender_rdx: String,
         pub plaintext: Vec<u8>,
         pub timestamp: u64,
-        pub should_republish_bundle: bool,
     }
 
     /// What a bundle announcement means for the bundles we know
@@ -961,13 +941,18 @@ mod ffi {
 
         fn sign_nostr_event(bridge: &mut SignalBridge, event_json: &str) -> Result<String>;
 
-        fn create_subscription_for_self(
+        fn start_message_sync(
             bridge: &mut SignalBridge,
+            relay_url: &str,
             subscription_id: &str,
-            since_timestamp: u64,
         ) -> Result<String>;
 
-        fn record_messages_synced(bridge: &mut SignalBridge, timestamp: u64) -> Result<()>;
+        fn continue_message_sync(
+            bridge: &mut SignalBridge,
+            relay_url: &str,
+            subscription_id: &str,
+            events: Vec<String>,
+        ) -> Result<String>;
 
         fn lookup_contact(bridge: &mut SignalBridge, identifier: &str) -> Result<ContactInfo>;
 
@@ -1006,9 +991,15 @@ mod ffi {
             event_json: &str,
         ) -> Result<BundleAnnouncement>;
 
-        fn record_bundle_accepted(bridge: &mut SignalBridge, event_id: &str) -> Result<()>;
+        fn announcement_for_relay(bridge: &mut SignalBridge, relay_url: &str) -> Result<String>;
 
-        fn needs_bundle_publication(bridge: &mut SignalBridge) -> Result<bool>;
+        fn record_announcement_accepted(
+            bridge: &mut SignalBridge,
+            relay_url: &str,
+            event_id: &str,
+        ) -> Result<()>;
+
+        fn needs_new_bundle(bridge: &mut SignalBridge) -> Result<bool>;
 
         fn perform_key_maintenance(bridge: &mut SignalBridge) -> Result<KeyMaintenanceResult>;
 
@@ -1085,7 +1076,6 @@ pub fn unwrap_message(
             sender_rdx: message.sender_rdx,
             plaintext: message.plaintext,
             timestamp: message.timestamp,
-            should_republish_bundle: message.should_republish_bundle,
         }),
     )
 }
@@ -1171,23 +1161,24 @@ pub fn sign_nostr_event(
     serde_json::to_string(&event).map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })
 }
 
-pub fn create_subscription_for_self(
+pub fn start_message_sync(
     bridge: &mut SignalBridge,
+    relay_url: &str,
     subscription_id: &str,
-    since_timestamp: u64,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    bridge
-        .create_subscription_for_self(subscription_id, since_timestamp)
-        .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })
+    Ok(bridge.start_message_sync(relay_url, subscription_id)?)
 }
 
-pub fn record_messages_synced(
+/// Returns an empty string if the relay has delivered everything
+pub fn continue_message_sync(
     bridge: &mut SignalBridge,
-    timestamp: u64,
-) -> Result<(), Box<dyn std::error::Error>> {
-    bridge
-        .record_messages_synced(timestamp)
-        .map_err(|e| -> Box<dyn std::error::Error> { Box::new(e) })
+    relay_url: &str,
+    subscription_id: &str,
+    events: Vec<String>,
+) -> Result<String, Box<dyn std::error::Error>> {
+    Ok(bridge
+        .continue_message_sync(relay_url, subscription_id, &events)?
+        .unwrap_or_default())
 }
 
 pub fn lookup_contact(
@@ -1266,17 +1257,26 @@ pub fn read_bundle_announcement(
     Ok(bridge.read_bundle_announcement(event_json)?)
 }
 
-pub fn record_bundle_accepted(
+/// Returns an empty string if the relay needs nothing
+pub fn announcement_for_relay(
     bridge: &mut SignalBridge,
-    event_id: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    Ok(bridge.record_bundle_accepted(event_id)?)
+    relay_url: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    Ok(bridge
+        .announcement_for_relay(relay_url)?
+        .unwrap_or_default())
 }
 
-pub fn needs_bundle_publication(
+pub fn record_announcement_accepted(
     bridge: &mut SignalBridge,
-) -> Result<bool, Box<dyn std::error::Error>> {
-    Ok(bridge.needs_bundle_publication()?)
+    relay_url: &str,
+    event_id: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    Ok(bridge.record_announcement_accepted(relay_url, event_id)?)
+}
+
+pub fn needs_new_bundle(bridge: &mut SignalBridge) -> Result<bool, Box<dyn std::error::Error>> {
+    Ok(bridge.needs_new_bundle()?)
 }
 
 fn empty_announcement(status: ffi::BundleStatus) -> ffi::BundleAnnouncement {
@@ -1408,6 +1408,10 @@ pub fn get_unread_count(
 mod tests {
     use super::*;
     use lotl::integrations::nostr::NOSTR_TIMESTAMP_JITTER;
+    use nostr::JsonUtil;
+
+    const RELAY_A: &str = "wss://a.example";
+    const RELAY_B: &str = "wss://b.example";
 
     #[tokio::test]
     async fn test_alice_bob_wrap_unwrap() -> Result<(), Box<dyn std::error::Error>> {
@@ -1689,59 +1693,117 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bundle_is_published_again_until_a_relay_accepts_it() {
+    async fn every_relay_gets_the_bundle_until_it_accepts_it() {
         let db_path = unique_db_path("publication");
         let mut bridge = SignalBridge::new(&db_path).await.unwrap();
-        assert!(
-            !bridge.needs_bundle_publication().unwrap(),
-            "never published"
-        );
+        assert_eq!(bridge.announcement_for_relay(RELAY_A).unwrap(), None);
+        assert!(!bridge.needs_new_bundle().unwrap(), "never published");
 
         let announcement = announce(&mut bridge, "0.6.0").await;
-        assert!(bridge.needs_bundle_publication().unwrap(), "not accepted");
-
-        drop(bridge);
-        let bridge = SignalBridge::new(&db_path).await.unwrap();
-        assert!(
-            bridge.needs_bundle_publication().unwrap(),
-            "after a restart"
-        );
-
         bridge
-            .record_bundle_accepted(&event_id(&announcement))
-            .unwrap();
-        assert!(!bridge.needs_bundle_publication().unwrap(), "accepted");
-
-        bridge.generate_empty_bundle_announcement("0.6.0").unwrap();
-        assert!(!bridge.needs_bundle_publication().unwrap(), "withdrawn");
-    }
-
-    #[tokio::test]
-    async fn bundle_published_by_an_earlier_version_is_published_again() {
-        let mut bridge = SignalBridge::new(&unique_db_path("upgrade")).await.unwrap();
-        announce(&mut bridge, "0.6.0").await;
-        bridge.remove_setting(BUNDLE_WANTED).unwrap();
-
-        assert!(bridge.needs_bundle_publication().unwrap());
-    }
-
-    #[tokio::test]
-    async fn sync_time_from_an_earlier_version_is_kept() {
-        let db_path = unique_db_path("sync_time");
-        let bridge = SignalBridge::new(&db_path).await.unwrap();
-        bridge
-            .store_setting(LEGACY_SYNC_TIME, "1700000000")
+            .record_announcement_accepted(RELAY_A, &event_id(&announcement))
             .unwrap();
         drop(bridge);
 
         let bridge = SignalBridge::new(&db_path).await.unwrap();
-
-        let expected = 1_700_000_000 - NOSTR_TIMESTAMP_JITTER.as_secs();
+        assert_eq!(bridge.announcement_for_relay(RELAY_A).unwrap(), None);
         assert_eq!(
-            bridge.lotl.nostr_subscription_start().unwrap(),
-            Some(expected)
+            bridge.announcement_for_relay(RELAY_B).unwrap(),
+            Some(announcement)
         );
-        assert_eq!(bridge.setting(LEGACY_SYNC_TIME).unwrap(), None);
+        assert!(!bridge.needs_new_bundle().unwrap());
+
+        let withdrawal = bridge.generate_empty_bundle_announcement("0.6.0").unwrap();
+        for relay in [RELAY_A, RELAY_B] {
+            assert_eq!(
+                bridge.announcement_for_relay(relay).unwrap().as_ref(),
+                Some(&withdrawal)
+            );
+        }
+        assert!(!bridge.needs_new_bundle().unwrap(), "withdrawn");
+    }
+
+    #[tokio::test]
+    async fn bundle_can_be_used_by_any_number_of_contacts() {
+        let mut alice = SignalBridge::new(&unique_db_path("used_alice"))
+            .await
+            .unwrap();
+        let mut bob = SignalBridge::new(&unique_db_path("used_bob"))
+            .await
+            .unwrap();
+        let announcement: serde_json::Value =
+            serde_json::from_str(&announce(&mut bob, "0.6.0").await).unwrap();
+        let bob_rdx =
+            establish_session(&mut alice, announcement["content"].as_str().unwrap()).await;
+
+        let event = alice.wrap_message(&bob_rdx, b"hello").await.unwrap();
+        bob.unwrap_message(&event).await.unwrap().unwrap();
+        assert!(!bob.needs_new_bundle().unwrap());
+    }
+
+    #[tokio::test]
+    async fn bundle_published_before_lotl_kept_track_is_published_again() {
+        let mut bridge = SignalBridge::new(&unique_db_path("upgrade")).await.unwrap();
+        let bundle = bridge.generate_pre_key_bundle().await.unwrap();
+        bridge
+            .lotl
+            .add_contact_from_nostr_bundle(
+                &bundle.bytes,
+                Some("self".to_string()),
+                &bridge.nostr_config,
+            )
+            .unwrap();
+
+        assert!(bridge.needs_new_bundle().unwrap());
+    }
+
+    fn filter_of(request: &str) -> serde_json::Value {
+        serde_json::from_str::<serde_json::Value>(request).unwrap()[2].clone()
+    }
+
+    fn gift_wrap(created_at: u64) -> String {
+        EventBuilder::new(Kind::GiftWrap, "", [])
+            .custom_created_at(created_at.into())
+            .to_event(&Keys::generate())
+            .unwrap()
+            .as_json()
+    }
+
+    #[tokio::test]
+    async fn messages_are_requested_until_a_relay_has_delivered_all() {
+        let mut bridge = SignalBridge::new(&unique_db_path("sync")).await.unwrap();
+        let before = unix_time_ms().unwrap() / 1000;
+
+        let filter = filter_of(&bridge.start_message_sync(RELAY_A, "first").unwrap());
+        assert_eq!(filter["kinds"], serde_json::json!([1059]));
+        assert!(filter.get("since").is_none() && filter.get("until").is_none());
+
+        let page = [gift_wrap(3000), gift_wrap(2000)];
+        let request = bridge
+            .continue_message_sync(RELAY_A, "second", &page)
+            .unwrap();
+        assert_eq!(filter_of(&request.unwrap())["until"], 2000);
+        assert!(
+            filter_of(&bridge.start_message_sync(RELAY_A, "again").unwrap())
+                .get("since")
+                .is_none(),
+            "not complete"
+        );
+
+        assert_eq!(
+            bridge.continue_message_sync(RELAY_A, "last", &[]).unwrap(),
+            None
+        );
+        let since = filter_of(&bridge.start_message_sync(RELAY_A, "next").unwrap())["since"]
+            .as_u64()
+            .unwrap();
+        assert!(since >= before - NOSTR_TIMESTAMP_JITTER.as_secs());
+        assert!(
+            filter_of(&bridge.start_message_sync(RELAY_B, "other").unwrap())
+                .get("since")
+                .is_none(),
+            "other relays are not synced"
+        );
     }
 
     #[tokio::test]
@@ -1915,7 +1977,6 @@ mod tests {
         let event1 = bob.wrap_message(&alice_rdx, msg1).await?;
         let result1 = alice.unwrap_message(&event1).await?.unwrap();
         assert_eq!(result1.plaintext, msg1);
-        assert!(!result1.should_republish_bundle);
 
         // Alice replies (session created from decrypting Bob's PreKeySignalMessage)
         let bob_contact = alice.lookup_contact(&bob_nostr)?;
@@ -1957,32 +2018,6 @@ mod tests {
 
         let _ = std::fs::remove_file(&alice_db);
         let _ = std::fs::remove_file(&bob_db);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn test_message_subscription_allows_for_randomized_timestamps(
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
-        let db_path = std::env::temp_dir().join(format!("test_subscription_{}.db", ts));
-        let bridge = SignalBridge::new(db_path.to_str().unwrap()).await?;
-        let filter = |since| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
-            let json = bridge.create_subscription_for_self("id", since)?;
-            Ok(serde_json::from_str::<serde_json::Value>(&json)?[2].clone())
-        };
-
-        assert_eq!(filter(0)?["kinds"], serde_json::json!([1059]));
-        assert!(filter(0)?.get("since").is_none());
-
-        let synced_at = 1_700_000_000;
-        bridge.record_messages_synced(synced_at)?;
-        assert_eq!(
-            filter(0)?["since"],
-            synced_at - NOSTR_TIMESTAMP_JITTER.as_secs()
-        );
-        assert_eq!(filter(synced_at)?["since"], synced_at);
-
-        let _ = std::fs::remove_file(&db_path);
         Ok(())
     }
 

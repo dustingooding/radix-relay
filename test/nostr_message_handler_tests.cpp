@@ -106,37 +106,6 @@ TEST_CASE("message_handler reports what a bundle announcement changes", "[messag
   std::filesystem::remove(bob_path);
 }
 
-TEST_CASE("message_handler handles publish_identity command", "[message_handler]")
-{
-  const std::string alice_path = "/tmp/nostr_handler_publish_alice.db";
-  std::filesystem::remove(alice_path);
-
-  {
-    auto alice_bridge = std::make_shared<radix_relay::signal::bridge>(alice_path);
-
-    radix_relay::nostr::message_handler<radix_relay::signal::bridge> handler(alice_bridge);
-    auto result = handler.handle(radix_relay::core::events::publish_identity{});
-
-    CHECK_FALSE(result.event_id.empty());
-
-    std::string json_str;
-    json_str.reserve(result.bytes.size());
-    std::ranges::transform(
-      result.bytes, std::back_inserter(json_str), [](std::byte byte) -> char { return std::bit_cast<char>(byte); });
-    auto parsed = nlohmann::json::parse(json_str);
-
-    CHECK(parsed.is_array());
-    REQUIRE(parsed.size() == 2);
-    CHECK(parsed[0] == "EVENT");
-    CHECK(parsed[1].contains("kind"));
-    CHECK(parsed[1]["kind"] == 30078);
-    CHECK(parsed[1].contains("content"));
-    CHECK_FALSE(parsed[1]["content"].get<std::string>().empty());
-  }
-
-  std::filesystem::remove(alice_path);
-}
-
 TEST_CASE("message_handler handles establish_session command", "[message_handler]")
 {
   const std::string alice_path = "/tmp/nostr_handler_establish_alice.db";
@@ -237,7 +206,6 @@ TEST_CASE("message_handler does not ask for a new bundle after a first message",
       CHECK(result->content == plaintext);
       CHECK(result->timestamp >= before_sending);
       CHECK(result->timestamp <= radix_relay::platform::current_timestamp_ms());
-      CHECK_FALSE(result->should_republish_bundle);
     }
   }
 
@@ -292,7 +260,6 @@ TEST_CASE("message_handler handles gift_wrap from unknown sender", "[message_han
       CHECK(result->content == plaintext);
       CHECK(result->timestamp >= before_sending);
       CHECK(result->timestamp <= radix_relay::platform::current_timestamp_ms());
-      CHECK_FALSE(result->should_republish_bundle);
 
       // Assert: Bob is now in Alice's contacts
       auto alice_contacts_after = alice_bridge->list_contacts();

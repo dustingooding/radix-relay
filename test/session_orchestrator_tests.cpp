@@ -215,35 +215,6 @@ auto bytes_to_string(const std::vector<std::byte> &bytes) -> std::string
   return result;
 }
 
-TEST_CASE("Queue-based session_orchestrator processes publish_identity command", "[core][session_orchestrator][queue]")
-{
-  const test_double_fixture_t fixture;
-
-  fixture.in_queue->push(events::publish_identity{});
-
-  boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
-
-  fixture.io_context->run();
-  fixture.io_context->restart();
-  fixture.io_context->poll();
-
-  CHECK_FALSE(fixture.transport_out_queue->empty());
-  CHECK(fixture.transport_out_queue->size() == 1);
-}
-
-TEST_CASE("session_orchestrator reports the result of withdrawing the bundle", "[core][session_orchestrator][queue]")
-{
-  const test_double_fixture_t fixture;
-
-  fixture.in_queue->push(events::unpublish_identity{});
-  boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
-  fixture.io_context->run();
-
-  const auto result = fixture.presentation_out_queue->try_pop();
-  REQUIRE(result.has_value());
-  if (result.has_value()) { CHECK(std::holds_alternative<events::bundle_withdrawn>(*result)); }
-}
-
 TEST_CASE("Queue-based session_orchestrator processes trust command", "[core][session_orchestrator][queue]")
 {
   const test_double_fixture_t fixture;
@@ -444,45 +415,6 @@ TEST_CASE("session_orchestrator handles subscribe_identities command", "[session
     CHECK(parsed[2]["kinds"][0] == 30078);
     CHECK(parsed[2].contains("#d"));
     CHECK(parsed[2]["#d"][0] == "radix_prekey_bundle_v1");
-  }
-}
-
-TEST_CASE("session_orchestrator handles subscribe_messages command", "[session_orchestrator][subscribe]")
-{
-  const test_double_fixture_t fixture;
-
-  fixture.in_queue->push(events::subscribe_messages{});
-
-  boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
-
-  fixture.io_context->run();
-  fixture.io_context->restart();
-  fixture.io_context->run();
-
-  CHECK(not fixture.transport_out_queue->empty());
-  auto transport_cmd = fixture.transport_out_queue->try_pop();
-  REQUIRE(transport_cmd.has_value());
-
-  if (transport_cmd.has_value()) {
-    CHECK(std::holds_alternative<core::events::transport::send>(transport_cmd.value()));
-
-    const auto &send_cmd = std::get<core::events::transport::send>(transport_cmd.value());
-    std::string json_str;
-    json_str.resize(send_cmd.bytes.size());
-    std::ranges::transform(
-      send_cmd.bytes, json_str.begin(), [](std::byte byte) -> char { return std::bit_cast<char>(byte); });
-
-    auto parsed = nlohmann::json::parse(json_str);
-    CHECK(parsed.is_array());
-    CHECK_NOTHROW(parsed[0] == "REQ");
-
-    const std::string subscription_id = parsed[1];
-    CHECK(not subscription_id.empty());
-    CHECK(subscription_id.length() <= 64);
-
-    CHECK(parsed[2].contains("kinds"));
-    CHECK(parsed[2]["kinds"][0] == 1059);
-    CHECK(parsed[2].contains("#p"));
   }
 }
 
@@ -946,82 +878,6 @@ TEST_CASE("session_orchestrator ignores duplicate encrypted messages", "[session
   }
 }
 
-TEST_CASE("session_orchestrator includes since filter when subscribing to messages",
-  "[session_orchestrator][subscribe][since]")
-{
-  const test_double_fixture_t fixture;
-
-  constexpr std::uint64_t test_timestamp = 1700000000;
-
-  fixture.bridge->record_messages_synced(test_timestamp);
-
-  fixture.in_queue->push(events::subscribe_messages{});
-  boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
-  fixture.io_context->run();
-  fixture.io_context->restart();
-  fixture.io_context->run();
-
-  CHECK(not fixture.transport_out_queue->empty());
-  auto transport_cmd = fixture.transport_out_queue->try_pop();
-  REQUIRE(transport_cmd.has_value());
-
-  if (transport_cmd.has_value()) {
-    CHECK(std::holds_alternative<core::events::transport::send>(transport_cmd.value()));
-
-    const auto &send_cmd = std::get<core::events::transport::send>(transport_cmd.value());
-    const std::string json_str = bytes_to_string(send_cmd.bytes);
-
-    auto parsed = nlohmann::json::parse(json_str);
-    CHECK(parsed.is_array());
-    CHECK(parsed[0] == "REQ");
-    CHECK(parsed[2].contains("since"));
-    CHECK(parsed[2]["since"] == test_timestamp);
-  }
-}
-
-TEST_CASE("session_orchestrator records a message sync when the relay has delivered all stored events",
-  "[session_orchestrator][subscribe][since]")
-{
-  // Long enough that a slow machine cannot reach it before the relay's answer is processed
-  const test_double_fixture_t fixture{ "", std::chrono::minutes(1) };
-
-  const auto before = static_cast<std::uint64_t>(std::time(nullptr));
-  fixture.in_queue->push(events::subscribe_messages{});
-  boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
-  fixture.io_context->poll();
-
-  CHECK_FALSE(fixture.bridge->was_called("record_messages_synced"));
-
-  auto transport_cmd = fixture.transport_out_queue->try_pop();
-  REQUIRE(transport_cmd.has_value());
-  if (transport_cmd.has_value()) {
-    const auto &send_cmd = std::get<core::events::transport::send>(*transport_cmd);
-    const auto subscription_id = nlohmann::json::parse(bytes_to_string(send_cmd.bytes))[1].get<std::string>();
-    const auto eose = nlohmann::json::array({ "EOSE", subscription_id }).dump();
-
-    fixture.in_queue->push(core::events::transport::bytes_received{ .bytes = string_to_bytes(eose) });
-    boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
-    fixture.io_context->restart();
-    fixture.io_context->run();
-
-    CHECK(fixture.bridge->messages_synced_at >= before);
-    CHECK(fixture.bridge->messages_synced_at <= static_cast<std::uint64_t>(std::time(nullptr)));
-  }
-}
-
-TEST_CASE("session_orchestrator does not record a message sync when the relay does not finish in time",
-  "[session_orchestrator][subscribe][since]")
-{
-  const test_double_fixture_t fixture;
-
-  fixture.in_queue->push(events::subscribe_messages{});
-  boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
-  fixture.io_context->run();
-
-  CHECK(fixture.bridge->was_called("create_subscription_for_self"));
-  CHECK_FALSE(fixture.bridge->was_called("record_messages_synced"));
-}
-
 TEST_CASE("received encrypted message produces message_received event with correct sender identification",
   "[session_orchestrator][messages][sender]")
 {
@@ -1054,87 +910,6 @@ TEST_CASE("received encrypted message produces message_received event with corre
   const auto &msg = std::get<events::message_received>(main_event);
   CHECK(msg.content == plaintext);
   CHECK(msg.sender_rdx == fixture.alice_rdx);
-}
-
-TEST_CASE("session_orchestrator republishes bundle when encrypted message indicates pre-key consumption",
-  "[session_orchestrator][republish][prekey]")
-{
-  const test_double_fixture_t fixture;
-  fixture.bridge->message_to_unwrap = radix_relay::signal::received_message{
-    .sender_rdx = "RDX:alice", .plaintext = {}, .timestamp = 0, .should_republish_bundle = true
-  };
-
-  const auto event_message = nlohmann::json::array({ "EVENT", "test_sub_id", { { "kind", 1059 } } });
-  fixture.in_queue->push(core::events::transport::bytes_received{ .bytes = string_to_bytes(event_message.dump()) });
-  boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
-  fixture.io_context->run();
-
-  CHECK_FALSE(fixture.transport_out_queue->empty());
-  auto transport_cmd = fixture.transport_out_queue->try_pop();
-  REQUIRE(transport_cmd.has_value());
-  if (transport_cmd.has_value()) {
-    CHECK(std::holds_alternative<core::events::transport::send>(*transport_cmd));
-    const auto &send_cmd = std::get<core::events::transport::send>(*transport_cmd);
-    const std::string json_str = bytes_to_string(send_cmd.bytes);
-    auto parsed = nlohmann::json::parse(json_str);
-    CHECK(parsed.is_array());
-    CHECK(parsed[0] == "EVENT");
-    CHECK(parsed[1].contains("kind"));
-    CHECK(parsed[1]["kind"] == 30078);
-  }
-}
-
-TEST_CASE("session_orchestrator republishes bundle on connection if keys rotated",
-  "[session_orchestrator][maintenance][connect]")
-{
-  const test_double_fixture_t fixture;
-
-  fixture.bridge->bundle_needs_publication = true;
-
-  fixture.in_queue->push(core::events::transport::connected{
-    .url = "wss://relay.example.com", .type = core::events::transport_type::internet });
-
-  boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
-  fixture.io_context->run();
-  fixture.io_context->restart();
-  fixture.io_context->run();
-
-  bool found_bundle = false;
-  while (not fixture.transport_out_queue->empty()) {
-    auto transport_cmd = fixture.transport_out_queue->try_pop();
-    if (transport_cmd.has_value() and std::holds_alternative<core::events::transport::send>(*transport_cmd)) {
-      const auto &send_cmd = std::get<core::events::transport::send>(*transport_cmd);
-      const std::string json_str = bytes_to_string(send_cmd.bytes);
-      auto parsed = nlohmann::json::parse(json_str);
-      if (parsed.is_array() and parsed[0] == "EVENT" and parsed[1].contains("kind")
-          and parsed[1]["kind"] == nostr::protocol::kind::bundle_announcement) {
-        found_bundle = true;
-        break;
-      }
-    }
-  }
-
-  CHECK(found_bundle);
-}
-
-TEST_CASE("session_orchestrator records that a relay accepted the bundle", "[session_orchestrator][maintenance]")
-{
-  const auto accepted = GENERATE(true, false);
-  // Long enough that a slow machine cannot reach it before the relay's answer is processed
-  const test_double_fixture_t fixture{ "", std::chrono::minutes(1) };
-  const auto process = [&fixture](const core::events::session_orchestrator::in_t &event) -> void {
-    fixture.in_queue->push(event);
-    boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
-    fixture.io_context->restart();
-    fixture.io_context->poll();
-  };
-
-  process(core::events::publish_identity{});
-  CHECK_FALSE(fixture.bridge->was_called("record_bundle_accepted"));
-
-  const auto answer = nlohmann::json::array({ "OK", "test_bundle_event_id", accepted, "" }).dump();
-  process(core::events::transport::bytes_received{ .bytes = string_to_bytes(answer) });
-  CHECK(fixture.bridge->accepted_bundle_id == (accepted ? "test_bundle_event_id" : ""));
 }
 
 TEST_CASE("session_orchestrator maintains keys on request only while connected", "[session_orchestrator][maintenance]")
@@ -1401,6 +1176,34 @@ namespace {
       return event_ids;
     }
 
+    /// Bundle announcements and withdrawals as "relay URL event ID"
+    [[nodiscard]] auto published_announcements() const -> std::vector<std::string>
+    {
+      std::vector<std::string> result;
+      while (const auto command = transport_out_queue->try_pop()) {
+        const auto *request = std::get_if<events::transport::send>(&*command);
+        if (request == nullptr) { continue; }
+        const auto json = nlohmann::json::parse(bytes_to_string(request->bytes));
+        if (json[0] == "EVENT" and json[1]["kind"] == radix_relay::nostr::protocol::kind::bundle_announcement) {
+          result.push_back(request->url + " " + json[1]["id"].get<std::string>());
+        }
+      }
+      return result;
+    }
+
+    [[nodiscard]] auto announcement_reports() const -> std::vector<std::string>
+    {
+      std::vector<std::string> result;
+      while (const auto event = presentation_out_queue->try_pop()) {
+        if (const auto *published = std::get_if<events::bundle_published>(&*event)) {
+          result.emplace_back(published->accepted ? "published" : "not published");
+        } else if (const auto *withdrawn = std::get_if<events::bundle_withdrawn>(&*event)) {
+          result.emplace_back(withdrawn->accepted ? "withdrawn" : "not withdrawn");
+        }
+      }
+      return result;
+    }
+
     /// Reports about messages as "waiting", "sent" or "failed", each with the recipient's alias
     [[nodiscard]] auto reports() const -> std::vector<std::string>
     {
@@ -1532,6 +1335,185 @@ TEST_CASE("session_orchestrator reports a message that can never be sent", "[ses
   fixture.connect();
 
   CHECK(fixture.reports() == strings_t{ "failed bob" });
+}
+
+TEST_CASE("session_orchestrator announces the bundle to every relay until it accepts it",
+  "[session_orchestrator][bundle][relays]")
+{
+  const sending_fixture fixture;
+  fixture.connect("wss://a.example");
+  fixture.connect("wss://b.example");
+  fixture.process(events::publish_identity{});
+  CHECK(fixture.published_announcements()
+        == strings_t{ "wss://a.example announcement-1", "wss://b.example announcement-1" });
+
+  fixture.answer("announcement-1", false, "wss://b.example");
+  CHECK(fixture.announcement_reports().empty());
+  fixture.answer("announcement-1", true, "wss://a.example");
+  CHECK(fixture.announcement_reports() == strings_t{ "published" });
+  CHECK(fixture.bridge->relays_with_announcement == std::set<std::string>{ "wss://a.example" });
+
+  fixture.process(events::retry_messages{});
+  CHECK(fixture.published_announcements() == strings_t{ "wss://b.example announcement-1" });
+
+  fixture.connect("wss://c.example");
+  CHECK(fixture.published_announcements() == strings_t{ "wss://c.example announcement-1" });
+  fixture.answer("announcement-1", true, "wss://c.example");
+  CHECK(fixture.announcement_reports().empty());
+}
+
+TEST_CASE("session_orchestrator withdraws the bundle from a relay that was out of reach",
+  "[session_orchestrator][bundle][relays]")
+{
+  const sending_fixture fixture;
+  fixture.process(events::unpublish_identity{});
+  CHECK(fixture.announcement_reports() == strings_t{ "not withdrawn" });
+  CHECK(fixture.published_announcements().empty());
+
+  fixture.connect("wss://a.example");
+  CHECK(fixture.published_announcements() == strings_t{ "wss://a.example announcement-1" });
+  fixture.answer("announcement-1", true, "wss://a.example");
+  CHECK(fixture.announcement_reports() == strings_t{ "withdrawn" });
+}
+
+TEST_CASE("session_orchestrator announces the bundle again after a relay was lost before it answered",
+  "[session_orchestrator][bundle][relays]")
+{
+  const sending_fixture fixture;
+  fixture.connect("wss://a.example");
+  fixture.process(events::publish_identity{});
+  CHECK(fixture.published_announcements() == strings_t{ "wss://a.example announcement-1" });
+
+  fixture.disconnect("wss://a.example");
+  fixture.connect("wss://a.example");
+  CHECK(fixture.published_announcements() == strings_t{ "wss://a.example announcement-1" });
+}
+
+TEST_CASE("session_orchestrator says once that no relay accepted the bundle", "[session_orchestrator][bundle][relays]")
+{
+  const auto is_refused = GENERATE(true, false);
+  const sending_fixture fixture;
+  fixture.connect();
+  fixture.process(events::publish_identity{});
+
+  if (is_refused) { fixture.answer("announcement-1", false); }
+  fixture.process(events::retry_messages{});
+  fixture.process(events::retry_messages{});
+  CHECK(fixture.announcement_reports() == strings_t{ "not published" });
+
+  fixture.answer("announcement-1", true);
+  CHECK(fixture.announcement_reports() == strings_t{ "published" });
+}
+
+TEST_CASE("session_orchestrator replaces a bundle that does not hold the newest keys",
+  "[session_orchestrator][bundle][maintenance]")
+{
+  const sending_fixture fixture;
+
+  SECTION("when it connects")
+  {
+    fixture.bridge->new_bundle_needed = true;
+    fixture.connect();
+  }
+
+  SECTION("after a message has used one of its keys")
+  {
+    fixture.connect();
+    CHECK(fixture.published_announcements().empty());
+    fixture.bridge->new_bundle_needed = true;
+    fixture.bridge->message_to_unwrap =
+      radix_relay::signal::received_message{ .sender_rdx = "RDX:bob", .plaintext = {}, .timestamp = 0 };
+
+    const auto event = nlohmann::json::array({ "EVENT", "test_sub_id", { { "kind", 1059 } } });
+    fixture.process(events::transport::bytes_received{ .bytes = string_to_bytes(event.dump()) });
+  }
+
+  CHECK(fixture.published_announcements() == strings_t{ "wss://a.example announcement-1" });
+}
+
+namespace {
+  /// Lets a test play a relay that answers requests for stored messages
+  struct syncing_fixture : test_double_fixture_t
+  {
+    // Long enough that a slow machine cannot reach it before the relay's answer is processed
+    syncing_fixture() : test_double_fixture_t{ "", std::chrono::minutes(1) } {}
+
+    auto process(const events::session_orchestrator::in_t &event) const -> void
+    {
+      in_queue->push(event);
+      boost::asio::co_spawn(*io_context, orchestrator->run_once(), boost::asio::detached);
+      io_context->restart();
+      io_context->poll();
+    }
+
+    auto answer(const nlohmann::json &message, const std::string &url) const -> void
+    {
+      process(events::transport::bytes_received{ .bytes = string_to_bytes(message.dump()), .url = url });
+    }
+
+    /// Returns the request for messages that was sent last, and finishes every other subscription
+    [[nodiscard]] auto message_request() const -> nlohmann::json
+    {
+      nlohmann::json result;
+      while (const auto command = transport_out_queue->try_pop()) {
+        const auto &request = std::get<events::transport::send>(*command);
+        const auto json = nlohmann::json::parse(bytes_to_string(request.bytes));
+        if (json[0] != "REQ") { continue; }
+        if (json[2]["kinds"][0] == radix_relay::nostr::protocol::kind::gift_wrap) {
+          result = json;
+        } else {
+          answer({ "EOSE", json[1] }, request.url);
+        }
+      }
+      return result;
+    }
+  };
+}// namespace
+
+TEST_CASE("session_orchestrator asks a relay for older messages until it has delivered all",
+  "[session_orchestrator][subscribe][relays]")
+{
+  const std::string url = "wss://a.example";
+  const syncing_fixture fixture;
+  fixture.process(events::transport::connected{ .url = url, .type = events::transport_type::internet });
+
+  const auto first = fixture.message_request();
+  REQUIRE(first.is_array());
+  CHECK_FALSE(first[2].contains("until"));
+  fixture.answer(
+    { "EVENT", first[1], { { "kind", radix_relay::nostr::protocol::kind::gift_wrap }, { "id", "1" } } }, url);
+  fixture.answer(
+    { "EVENT", first[1], { { "kind", radix_relay::nostr::protocol::kind::gift_wrap }, { "id", "2" } } }, url);
+  CHECK(fixture.bridge->fetched_pages.empty());
+
+  fixture.answer({ "EOSE", first[1] }, url);
+  const auto second = fixture.message_request();
+  REQUIRE(second.is_array());
+  CHECK(second[2].contains("until"));
+  CHECK(second[1] != first[1]);
+  CHECK(fixture.bridge->synced_relays.empty());
+
+  fixture.answer({ "EOSE", second[1] }, url);
+  CHECK(fixture.bridge->fetched_pages == std::vector<std::size_t>{ 2, 0 });
+  CHECK(fixture.bridge->synced_relays == strings_t{ url });
+
+  const auto close = fixture.transport_out_queue->try_pop();
+  REQUIRE(close.has_value());
+  if (close.has_value()) {
+    CHECK(nlohmann::json::parse(bytes_to_string(std::get<events::transport::send>(*close).bytes))
+          == nlohmann::json::array({ "CLOSE", second[1] }));
+  }
+}
+
+TEST_CASE("session_orchestrator does not record a sync when the relay does not finish in time",
+  "[session_orchestrator][subscribe][relays]")
+{
+  const sending_fixture fixture;
+
+  fixture.connect();
+
+  CHECK(fixture.bridge->was_called("start_message_sync"));
+  CHECK_FALSE(fixture.bridge->was_called("continue_message_sync"));
 }
 
 }// namespace radix_relay::core::test

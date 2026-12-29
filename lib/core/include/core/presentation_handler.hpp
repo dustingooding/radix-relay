@@ -145,7 +145,7 @@ struct presentation_handler
       emit(events::display_message::source::bundle_announcement,
         std::nullopt,
         timestamp,
-        "Failed to publish identity bundle\n");
+        "No relay has accepted the identity bundle yet\n");
     }
   }
 
@@ -160,7 +160,7 @@ struct presentation_handler
       std::nullopt,
       platform::current_timestamp_ms(),
       "{}\n",
-      evt.accepted ? "Identity bundle withdrawn" : "Failed to withdraw identity bundle");
+      evt.accepted ? "Identity bundle withdrawn" : "No relay has accepted the withdrawal of the identity bundle yet");
   }
 
   /**

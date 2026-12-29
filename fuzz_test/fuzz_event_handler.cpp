@@ -62,20 +62,31 @@ struct noop_bridge
     return std::nullopt;
   }
 
-  static auto record_bundle_accepted(const std::string & /*event_id*/) -> void {}
+  static auto announcement_for_relay(const std::string & /*relay_url*/) -> std::optional<std::string>
+  {
+    return std::nullopt;
+  }
 
-  static auto needs_bundle_publication() -> bool { return false; }
+  static auto record_announcement_accepted(const std::string & /*relay_url*/, const std::string & /*event_id*/) -> void
+  {}
+
+  static auto needs_new_bundle() -> bool { return false; }
 
   static auto assign_contact_alias(const std::string & /*rdx*/, const std::string & /*alias*/) -> void {}
 
   static auto sign_nostr_event(const std::string & /*event*/) -> std::string { return "{}"; }
 
-  static auto create_subscription_for_self(const std::string &sub_id, std::uint64_t /*since*/ = 0) -> std::string
+  static auto start_message_sync(const std::string & /*relay_url*/, const std::string &sub_id) -> std::string
   {
     return R"(["REQ",")" + sub_id + R"(",{}])";
   }
 
-  static auto record_messages_synced(std::uint64_t /*timestamp*/) -> void {}
+  static auto continue_message_sync(const std::string & /*relay_url*/,
+    const std::string & /*sub_id*/,
+    const std::vector<std::string> & /*events*/) -> std::optional<std::string>
+  {
+    return std::nullopt;
+  }
 
   static auto perform_key_maintenance() -> radix_relay::signal::key_maintenance_result
   {

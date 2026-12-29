@@ -66,7 +66,6 @@ auto bridge::unwrap_message(const std::string &event_json) const -> std::optiona
     .sender_rdx = std::string(result.sender_rdx),
     .plaintext = { result.plaintext.begin(), result.plaintext.end() },
     .timestamp = result.timestamp,
-    .should_republish_bundle = result.should_republish_bundle,
   };
 }
 
@@ -95,12 +94,19 @@ auto bridge::read_bundle_announcement(const std::string &event_json) const -> st
   }
 }
 
-auto bridge::record_bundle_accepted(const std::string &event_id) const -> void
+auto bridge::announcement_for_relay(const std::string &relay_url) const -> std::optional<std::string>
 {
-  radix_relay::record_bundle_accepted(*bridge_, event_id.c_str());
+  const auto event_json = radix_relay::announcement_for_relay(*bridge_, relay_url.c_str());
+  if (event_json.empty()) { return std::nullopt; }
+  return std::string(event_json);
 }
 
-auto bridge::needs_bundle_publication() const -> bool { return radix_relay::needs_bundle_publication(*bridge_); }
+auto bridge::record_announcement_accepted(const std::string &relay_url, const std::string &event_id) const -> void
+{
+  radix_relay::record_announcement_accepted(*bridge_, relay_url.c_str(), event_id.c_str());
+}
+
+auto bridge::needs_new_bundle() const -> bool { return radix_relay::needs_new_bundle(*bridge_); }
 
 auto bridge::generate_prekey_bundle_announcement(const std::string &version) const -> bundle_info
 {
@@ -140,17 +146,24 @@ auto bridge::sign_nostr_event(const std::string &event_json) const -> std::strin
   return std::string(signed_event);
 }
 
-auto bridge::create_subscription_for_self(const std::string &subscription_id, std::uint64_t since_timestamp) const
-  -> std::string
+auto bridge::start_message_sync(const std::string &relay_url, const std::string &subscription_id) const -> std::string
 {
-  auto subscription_json =
-    radix_relay::create_subscription_for_self(*bridge_, subscription_id.c_str(), since_timestamp);
-  return std::string(subscription_json);
+  return std::string(radix_relay::start_message_sync(*bridge_, relay_url.c_str(), subscription_id.c_str()));
 }
 
-auto bridge::record_messages_synced(std::uint64_t timestamp) const -> void
+auto bridge::continue_message_sync(const std::string &relay_url,
+  const std::string &subscription_id,
+  const std::vector<std::string> &events) const -> std::optional<std::string>
 {
-  radix_relay::record_messages_synced(*bridge_, timestamp);
+  rust::Vec<rust::String> rust_events;
+  rust_events.reserve(events.size());
+  std::ranges::transform(
+    events, std::back_inserter(rust_events), [](const std::string &event) { return rust::String(event); });
+
+  const auto request =
+    radix_relay::continue_message_sync(*bridge_, relay_url.c_str(), subscription_id.c_str(), std::move(rust_events));
+  if (request.empty()) { return std::nullopt; }
+  return std::string(request);
 }
 
 auto bridge::perform_key_maintenance() const -> signal::key_maintenance_result

@@ -38,11 +38,9 @@ struct presentation_handler_fixture
 TEST_CASE("Presentation handler formats message_received without alias", "[presentation_handler]")
 {
   constexpr std::uint64_t test_timestamp = 1234567890;
-  const radix_relay::core::events::message_received evt{ .sender_rdx = "RDX:alice123",
-    .sender_alias = "",
-    .content = "Hello from Alice",
-    .timestamp = test_timestamp,
-    .should_republish_bundle = false };
+  const radix_relay::core::events::message_received evt{
+    .sender_rdx = "RDX:alice123", .sender_alias = "", .content = "Hello from Alice", .timestamp = test_timestamp
+  };
 
   const presentation_handler_fixture fixture;
   fixture.handler.handle(evt);
@@ -55,11 +53,9 @@ TEST_CASE("Presentation handler formats message_received without alias", "[prese
 TEST_CASE("Presentation handler formats message_received with alias", "[presentation_handler]")
 {
   constexpr std::uint64_t test_timestamp = 1234567890;
-  const radix_relay::core::events::message_received evt{ .sender_rdx = "RDX:alice123",
-    .sender_alias = "Alice",
-    .content = "Hello from Alice",
-    .timestamp = test_timestamp,
-    .should_republish_bundle = false };
+  const radix_relay::core::events::message_received evt{
+    .sender_rdx = "RDX:alice123", .sender_alias = "Alice", .content = "Hello from Alice", .timestamp = test_timestamp
+  };
 
   const presentation_handler_fixture fixture;
   fixture.handler.handle(evt);
@@ -135,7 +131,7 @@ TEST_CASE("Presentation handler tells whether the bundle was withdrawn", "[prese
 
   const presentation_handler_fixture failed;
   failed.handler.handle(radix_relay::core::events::bundle_withdrawn{ .accepted = false });
-  CHECK(failed.get_all_output() == "Failed to withdraw identity bundle\n");
+  CHECK(failed.get_all_output() == "No relay has accepted the withdrawal of the identity bundle yet\n");
 }
 
 TEST_CASE("Presentation handler logs subscription_established via spdlog only", "[presentation_handler]")

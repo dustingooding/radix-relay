@@ -31,7 +31,6 @@ struct received_message
   std::string sender_rdx;///< RDX fingerprint of the proven sender
   std::vector<uint8_t> plaintext;///< Decrypted message content
   std::uint64_t timestamp{};///< When the sender sent it (milliseconds since epoch)
-  bool should_republish_bundle{};///< Whether the sender used a bundle that works only once
 };
 
 /**

@@ -137,11 +137,6 @@ struct retry_messages
 {
 };
 
-/// Subscribe to encrypted messages for this node
-struct subscribe_messages
-{
-};
-
 /// Establish session from a received bundle
 struct establish_session
 {
@@ -161,7 +156,6 @@ struct message_received
   std::string sender_alias;///< Alias of sender (if known)
   std::string content;///< Decrypted message content
   std::uint64_t timestamp{};///< Message timestamp
-  bool should_republish_bundle{};///< Whether to republish prekey bundle
 };
 
 /// Notification of successfully established session
@@ -349,8 +343,8 @@ concept Command =
   or std::same_as<T, send> or std::same_as<T, broadcast> or std::same_as<T, connect> or std::same_as<T, disconnect>
   or std::same_as<T, publish_identity> or std::same_as<T, unpublish_identity> or std::same_as<T, trust>
   or std::same_as<T, verify> or std::same_as<T, subscribe> or std::same_as<T, subscribe_identities>
-  or std::same_as<T, subscribe_messages> or std::same_as<T, establish_session> or std::same_as<T, chat>
-  or std::same_as<T, leave> or std::same_as<T, unknown_command>;
+  or std::same_as<T, establish_session> or std::same_as<T, chat> or std::same_as<T, leave>
+  or std::same_as<T, unknown_command>;
 
 /// Concept for presentation layer event types
 template<typename T>
@@ -381,14 +375,8 @@ concept Event = Command<T> or PresentationEvent<T> or std::same_as<T, raw_comman
 namespace session_orchestrator {
 
   /// Variant of commands from main to session orchestrator
-  using command_from_main_variant_t = std::variant<send,
-    publish_identity,
-    unpublish_identity,
-    trust,
-    subscribe,
-    subscribe_identities,
-    subscribe_messages,
-    list_identities>;
+  using command_from_main_variant_t =
+    std::variant<send, publish_identity, unpublish_identity, trust, subscribe, subscribe_identities, list_identities>;
 
   /// Variant of all input events to session orchestrator
   using in_t = std::variant<send,
@@ -397,7 +385,6 @@ namespace session_orchestrator {
     trust,
     subscribe,
     subscribe_identities,
-    subscribe_messages,
     list_identities,
     maintain_keys,
     retry_messages,
