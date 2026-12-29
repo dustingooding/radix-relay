@@ -91,7 +91,15 @@ TEST_CASE("command_parser parses simple commands", "[command_parser]")
   SECTION("disconnect command")
   {
     auto result = parser.parse("/disconnect");
-    CHECK(std::holds_alternative<disconnect>(result));
+    REQUIRE(std::holds_alternative<disconnect>(result));
+    CHECK(std::get<disconnect>(result).relay.empty());
+  }
+
+  SECTION("disconnect command with a relay")
+  {
+    auto result = parser.parse("/disconnect wss://relay.example");
+    REQUIRE(std::holds_alternative<disconnect>(result));
+    CHECK(std::get<disconnect>(result).relay == "wss://relay.example");
   }
 
   SECTION("leave command")

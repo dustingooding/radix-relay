@@ -70,9 +70,10 @@ struct connect
   std::string relay;///< Relay URL to connect to
 };
 
-/// Disconnect from current relay
+/// Disconnect from one relay or all of them
 struct disconnect
 {
+  std::string relay{};///< Relay URL to disconnect from, or empty for all relays
 };
 
 /// Publish identity bundle to the network
@@ -270,6 +271,7 @@ namespace transport {
   {
     std::string message_id;///< Unique message identifier
     std::vector<std::byte> bytes;///< Raw data to send
+    std::string url{};///< Endpoint to send to, or empty for all connected endpoints
   };
 
   /// Notification of successful send
@@ -277,6 +279,7 @@ namespace transport {
   {
     std::string message_id;///< Message identifier
     transport_type type{};///< Type of transport
+    std::string url{};///< Transport endpoint URL
   };
 
   /// Notification of failed send attempt
@@ -285,23 +288,28 @@ namespace transport {
     std::string message_id;///< Message identifier
     std::string error_message;///< Failure reason
     transport_type type{};///< Type of transport
+    std::string url{};///< Transport endpoint URL
   };
 
   /// Notification of received data from transport
   struct bytes_received
   {
     std::vector<std::byte> bytes;///< Received raw data
+    std::string url{};///< Endpoint that sent the data
   };
 
   /// Command to disconnect from transport
   struct disconnect
   {
+    std::string url{};///< Endpoint to disconnect from, or empty for all endpoints
   };
 
   /// Notification of disconnection
   struct disconnected
   {
     transport_type type;///< Type of transport
+    std::string url{};///< Transport endpoint URL
+    bool is_final{};///< Whether the user asked for it, so that nothing connects again
   };
 
   /// Concept for transport command types

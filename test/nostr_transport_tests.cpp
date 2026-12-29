@@ -25,7 +25,8 @@ TEST_CASE("Transport processes connect command and establishes connection", "[no
   auto in_queue = std::make_shared<async::async_queue<core::events::transport::in_t>>(io_context);
   auto out_queue = std::make_shared<async::async_queue<core::events::session_orchestrator::in_t>>(io_context);
 
-  transport<radix_relay::test::test_double_websocket_stream> transport(fake, io_context, in_queue, out_queue);
+  transport<radix_relay::test::test_double_websocket_stream> transport(
+    [fake]() { return fake; }, io_context, in_queue, out_queue);
 
   in_queue->push(core::events::transport::connect{ .url = "wss://relay.damus.io" });
 
@@ -48,7 +49,8 @@ TEST_CASE("Transport pushes connected event with correct URL after connection", 
   auto in_queue = std::make_shared<async::async_queue<core::events::transport::in_t>>(io_context);
   auto out_queue = std::make_shared<async::async_queue<core::events::session_orchestrator::in_t>>(io_context);
 
-  transport<radix_relay::test::test_double_websocket_stream> transport(fake, io_context, in_queue, out_queue);
+  transport<radix_relay::test::test_double_websocket_stream> transport(
+    [fake]() { return fake; }, io_context, in_queue, out_queue);
 
   in_queue->push(core::events::transport::connect{ .url = "wss://relay.damus.io" });
 
@@ -77,7 +79,8 @@ TEST_CASE("Transport emits bytes_received event when WebSocket receives data", "
   auto in_queue = std::make_shared<async::async_queue<core::events::transport::in_t>>(io_context);
   auto out_queue = std::make_shared<async::async_queue<core::events::session_orchestrator::in_t>>(io_context);
 
-  transport<radix_relay::test::test_double_websocket_stream> transport(fake, io_context, in_queue, out_queue);
+  transport<radix_relay::test::test_double_websocket_stream> transport(
+    [fake]() { return fake; }, io_context, in_queue, out_queue);
 
   in_queue->push(core::events::transport::connect{ .url = "wss://relay.damus.io" });
   boost::asio::co_spawn(*io_context, transport.run_once(), boost::asio::detached);
@@ -118,7 +121,8 @@ TEST_CASE("Transport processes send command and writes data to WebSocket", "[nos
   auto in_queue = std::make_shared<async::async_queue<core::events::transport::in_t>>(io_context);
   auto out_queue = std::make_shared<async::async_queue<core::events::session_orchestrator::in_t>>(io_context);
 
-  transport<radix_relay::test::test_double_websocket_stream> transport(fake, io_context, in_queue, out_queue);
+  transport<radix_relay::test::test_double_websocket_stream> transport(
+    [fake]() { return fake; }, io_context, in_queue, out_queue);
 
   in_queue->push(core::events::transport::connect{ .url = "wss://relay.damus.io" });
   boost::asio::co_spawn(*io_context, transport.run_once(), boost::asio::detached);
@@ -151,7 +155,8 @@ TEST_CASE("Transport pushes sent event with message ID after sending data", "[no
   auto in_queue = std::make_shared<async::async_queue<core::events::transport::in_t>>(io_context);
   auto out_queue = std::make_shared<async::async_queue<core::events::session_orchestrator::in_t>>(io_context);
 
-  transport<radix_relay::test::test_double_websocket_stream> transport(fake, io_context, in_queue, out_queue);
+  transport<radix_relay::test::test_double_websocket_stream> transport(
+    [fake]() { return fake; }, io_context, in_queue, out_queue);
 
   in_queue->push(core::events::transport::connect{ .url = "wss://relay.damus.io" });
   boost::asio::co_spawn(*io_context, transport.run_once(), boost::asio::detached);
@@ -191,7 +196,8 @@ TEST_CASE("Transport pushes disconnected event after processing disconnect comma
   auto in_queue = std::make_shared<async::async_queue<core::events::transport::in_t>>(io_context);
   auto out_queue = std::make_shared<async::async_queue<core::events::session_orchestrator::in_t>>(io_context);
 
-  transport<radix_relay::test::test_double_websocket_stream> transport(fake, io_context, in_queue, out_queue);
+  transport<radix_relay::test::test_double_websocket_stream> transport(
+    [fake]() { return fake; }, io_context, in_queue, out_queue);
 
   in_queue->push(core::events::transport::connect{ .url = "wss://relay.damus.io" });
   boost::asio::co_spawn(*io_context, transport.run_once(), boost::asio::detached);
@@ -232,6 +238,7 @@ struct transport_fixture
   std::shared_ptr<async::async_queue<core::events::session_orchestrator::in_t>> out_queue{
     std::make_shared<async::async_queue<core::events::session_orchestrator::in_t>>(io_context)
   };
+  std::vector<std::shared_ptr<stream_t>> streams;///< One per relay, starting with `stream`
   transport<stream_t> subject;
 
   static constexpr core::reconnect_delays never_during_a_test{ .first = std::chrono::hours(1),
@@ -240,8 +247,22 @@ struct transport_fixture
     .longest = std::chrono::milliseconds(2) };
 
   explicit transport_fixture(core::reconnect_delays delays = never_during_a_test)
-    : subject(stream, io_context, in_queue, out_queue, delays)
+    : subject([this]() { return make_stream(); }, io_context, in_queue, out_queue, delays)
   {}
+
+  auto make_stream() -> std::shared_ptr<stream_t>
+  {
+    streams.push_back(streams.empty() ? stream : std::make_shared<stream_t>(io_context));
+    return streams.back();
+  }
+
+  auto connect_to_two_relays() -> void
+  {
+    process({ core::events::transport::connect{ .url = "wss://a.example" },
+      core::events::transport::connect{ .url = "wss://b.example" } });
+    CHECK(pop<core::events::transport::connected>().has_value());
+    CHECK(pop<core::events::transport::connected>().has_value());
+  }
 
   auto process(const std::vector<core::events::transport::in_t> &commands) -> void
   {
@@ -349,21 +370,85 @@ TEST_CASE("Transport stops trying to connect after a disconnect command", "[nost
   CHECK(fixture.stream->get_connections().size() == attempts);
 }
 
-TEST_CASE("Transport tries only the newest relay", "[nostr][transport][reconnect]")
+TEST_CASE("Transport keeps a separate connection to every relay", "[nostr][transport][relays]")
 {
-  transport_fixture fixture(transport_fixture::almost_immediately);
+  transport_fixture fixture;
+  fixture.connect_to_two_relays();
+  const std::vector<std::byte> data{ std::byte{ 1 } };
 
-  fixture.stream->set_connect_failure(true);
-  fixture.process({ core::events::transport::connect{ .url = "wss://old.example" } });
-  fixture.process({ core::events::transport::connect{ .url = "wss://new.example" } });
-  const auto attempts = fixture.stream->get_connections().size();
-  fixture.run_until_connection_attempts(attempts + 3);
+  SECTION("sends to all relays unless one is named")
+  {
+    fixture.process({ core::events::transport::send{ .message_id = "all", .bytes = data } });
+    fixture.process({ core::events::transport::send{ .message_id = "one", .bytes = data, .url = "wss://b.example" } });
 
-  const auto &connections = fixture.stream->get_connections();
-  REQUIRE(connections.size() > attempts);
-  for (auto attempt = attempts; attempt < connections.size(); ++attempt) {
-    CHECK(connections.at(attempt).host == "new.example");
+    CHECK(fixture.streams.at(0)->get_writes().size() == 1);
+    CHECK(fixture.streams.at(1)->get_writes().size() == 2);
   }
+
+  SECTION("tells which relay sent data")
+  {
+    fixture.streams.at(1)->set_read_data(data);
+    fixture.process({});
+
+    const auto received = fixture.pop<core::events::transport::bytes_received>();
+    CHECK(received.value_or(core::events::transport::bytes_received{}).url == "wss://b.example");
+  }
+
+  SECTION("disconnects from one relay")
+  {
+    fixture.process({ core::events::transport::disconnect{ .url = "WSS://B.example/" } });
+    const auto disconnected = fixture.pop<core::events::transport::disconnected>();
+    REQUIRE(disconnected.has_value());
+    if (disconnected.has_value()) {
+      CHECK(disconnected->url == "wss://b.example");
+      CHECK(disconnected->is_final);
+    }
+
+    fixture.process({ core::events::transport::send{ .message_id = "all", .bytes = data } });
+    CHECK(fixture.streams.at(0)->get_writes().size() == 1);
+    CHECK(fixture.streams.at(1)->get_writes().empty());
+  }
+
+  SECTION("disconnects from all relays")
+  {
+    fixture.process({ core::events::transport::disconnect{} });
+
+    CHECK(fixture.pop<core::events::transport::disconnected>().has_value());
+    CHECK(fixture.pop<core::events::transport::disconnected>().has_value());
+    CHECK_FALSE(fixture.streams.at(0)->is_connected());
+    CHECK_FALSE(fixture.streams.at(1)->is_connected());
+  }
+}
+
+TEST_CASE("Transport does not add the same relay twice", "[nostr][transport][relays]")
+{
+  transport_fixture fixture;
+
+  fixture.process({ core::events::transport::connect{ .url = "wss://relay.example" } });
+  fixture.process({ core::events::transport::connect{ .url = "wss://Relay.example:443/" } });
+
+  CHECK(fixture.streams.size() == 1);
+}
+
+TEST_CASE("Transport keeps other relays when one of them is lost", "[nostr][transport][relays]")
+{
+  transport_fixture fixture;
+  fixture.connect_to_two_relays();
+
+  fixture.streams.at(0)->set_read_failure(true);
+  fixture.streams.at(0)->set_read_data({ std::byte{ 1 } });
+  fixture.process({});
+  CHECK(fixture.pop<core::events::transport::bytes_received>().has_value());
+  const auto lost = fixture.pop<core::events::transport::disconnected>();
+  REQUIRE(lost.has_value());
+  if (lost.has_value()) {
+    CHECK(lost->url == "wss://a.example");
+    CHECK_FALSE(lost->is_final);
+  }
+
+  fixture.process({ core::events::transport::send{ .message_id = "message", .bytes = { std::byte{ 1 } } } });
+  const auto sent = fixture.pop<core::events::transport::sent>();
+  CHECK(sent.value_or(core::events::transport::sent{}).url == "wss://b.example");
 }
 
 TEST_CASE("Transport does not retry an address that it does not support", "[nostr][transport][reconnect]")
@@ -439,8 +524,8 @@ TEST_CASE("Transport respects cancellation signal while waiting", "[nostr][trans
   auto out_queue = std::make_shared<async::async_queue<core::events::session_orchestrator::in_t>>(io_context);
   auto cancel_signal = std::make_shared<boost::asio::cancellation_signal>();
   auto cancel_slot = std::make_shared<boost::asio::cancellation_slot>(cancel_signal->slot());
-  auto trans =
-    std::make_shared<transport<radix_relay::test::test_double_websocket_stream>>(fake, io_context, in_queue, out_queue);
+  auto trans = std::make_shared<transport<radix_relay::test::test_double_websocket_stream>>(
+    [fake]() { return fake; }, io_context, in_queue, out_queue);
 
   auto state = std::make_shared<test_state>();
 

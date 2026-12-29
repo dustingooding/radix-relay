@@ -266,7 +266,7 @@ TEST_CASE("Queue-based session_orchestrator processes bytes_received with unknow
   const std::string json_msg = R"(["UNKNOWN","test"])";
   const auto bytes = string_to_bytes(json_msg);
 
-  fixture.in_queue->push(core::events::transport::bytes_received{ bytes });
+  fixture.in_queue->push(core::events::transport::bytes_received{ .bytes = bytes });
 
   boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
 
@@ -284,7 +284,7 @@ TEST_CASE("Queue-based session_orchestrator processes bytes_received with OK mes
   const std::string json_msg = R"(["OK","test_event_id",true,""])";
   const auto bytes = string_to_bytes(json_msg);
 
-  fixture.in_queue->push(core::events::transport::bytes_received{ bytes });
+  fixture.in_queue->push(core::events::transport::bytes_received{ .bytes = bytes });
 
   boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
 
@@ -302,7 +302,7 @@ TEST_CASE("Queue-based session_orchestrator processes bytes_received with EOSE m
   const std::string json_msg = R"(["EOSE","test_subscription_id"])";
   const auto bytes = string_to_bytes(json_msg);
 
-  fixture.in_queue->push(core::events::transport::bytes_received{ bytes });
+  fixture.in_queue->push(core::events::transport::bytes_received{ .bytes = bytes });
 
   boost::asio::co_spawn(*fixture.io_context, fixture.orchestrator->run_once(), boost::asio::detached);
 
@@ -1160,7 +1160,8 @@ TEST_CASE("session_orchestrator maintains keys on request only while connected",
   process(core::events::maintain_keys{});
   CHECK(maintenance_count() == 2);
 
-  process(core::events::transport::disconnected{});
+  process(core::events::transport::disconnected{
+    .type = core::events::transport_type::internet, .url = "wss://relay.example.com" });
   process(core::events::maintain_keys{});
   CHECK(maintenance_count() == 2);
 }
@@ -1370,16 +1371,20 @@ namespace {
       io_context->run();
     }
 
-    auto connect() const -> void
+    auto connect(const std::string &url = "wss://a.example") const -> void
     {
-      process(
-        events::transport::connected{ .url = "wss://relay.example.com", .type = events::transport_type::internet });
+      process(events::transport::connected{ .url = url, .type = events::transport_type::internet });
     }
 
-    auto answer(const std::string &event_id, bool accepted) const -> void
+    auto disconnect(const std::string &url = "wss://a.example") const -> void
+    {
+      process(events::transport::disconnected{ .type = events::transport_type::internet, .url = url });
+    }
+
+    auto answer(const std::string &event_id, bool accepted, const std::string &url = "wss://a.example") const -> void
     {
       const auto json = nlohmann::json::array({ "OK", event_id, accepted, "" }).dump();
-      process(events::transport::bytes_received{ .bytes = string_to_bytes(json) });
+      process(events::transport::bytes_received{ .bytes = string_to_bytes(json), .url = url });
     }
 
     [[nodiscard]] auto published_messages() const -> std::vector<std::string>
@@ -1442,7 +1447,7 @@ TEST_CASE("session_orchestrator publishes a message once per attempt", "[session
   CHECK(fixture.published_messages() == strings_t{ "message-1", "message-2" });
   CHECK(fixture.reports().empty());
 
-  fixture.process(events::transport::disconnected{});
+  fixture.disconnect();
   fixture.process(events::retry_messages{});
   CHECK(fixture.published_messages().empty());
 
@@ -1467,6 +1472,56 @@ TEST_CASE("session_orchestrator tries again when a relay refuses or ignores a me
 
   fixture.answer("message-1", true);
   CHECK(fixture.reports() == strings_t{ "sent bob" });
+}
+
+TEST_CASE("session_orchestrator uses every connected relay for messages", "[session_orchestrator][relays]")
+{
+  const sending_fixture fixture;
+  fixture.connect("wss://a.example");
+  fixture.connect("wss://b.example");
+  fixture.process(events::send{ .peer = "RDX:bob", .message = "hello" });
+  CHECK(fixture.published_messages() == strings_t{ "message-1" });
+
+  SECTION("a message is waiting only when all relays have refused it")
+  {
+    fixture.answer("message-1", false, "wss://a.example");
+    CHECK(fixture.reports().empty());
+    fixture.answer("message-1", false, "wss://b.example");
+    CHECK(fixture.reports() == strings_t{ "waiting bob" });
+  }
+
+  SECTION("a message is sent when one relay has accepted it")
+  {
+    fixture.answer("message-1", false, "wss://a.example");
+    fixture.answer("message-1", true, "wss://b.example");
+    CHECK(fixture.reports() == strings_t{ "sent bob" });
+  }
+
+  SECTION("messages are published while one relay is still connected")
+  {
+    fixture.disconnect("wss://a.example");
+    fixture.process(events::send{ .peer = "RDX:bob", .message = "again" });
+    CHECK(fixture.published_messages() == strings_t{ "message-2" });
+  }
+}
+
+TEST_CASE("session_orchestrator sends subscriptions and waiting messages only to the new relay",
+  "[session_orchestrator][relays]")
+{
+  const sending_fixture fixture;
+  fixture.connect("wss://a.example");
+  fixture.process(events::send{ .peer = "RDX:bob", .message = "hello" });
+  while (fixture.transport_out_queue->try_pop()) {}
+
+  fixture.connect("wss://b.example");
+
+  std::size_t requests = 0;
+  while (const auto command = fixture.transport_out_queue->try_pop()) {
+    REQUIRE(std::holds_alternative<events::transport::send>(*command));
+    CHECK(std::get<events::transport::send>(*command).url == "wss://b.example");
+    ++requests;
+  }
+  CHECK(requests == 3);
 }
 
 TEST_CASE("session_orchestrator reports a message that can never be sent", "[session_orchestrator][queue]")

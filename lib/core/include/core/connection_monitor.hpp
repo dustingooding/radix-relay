@@ -3,11 +3,12 @@
 #include <async/async_queue.hpp>
 #include <core/events.hpp>
 #include <cstdint>
+#include <map>
 #include <memory>
-#include <optional>
 #include <string>
-#include <unordered_map>
+#include <utility>
 #include <variant>
+#include <vector>
 
 namespace radix_relay::core {
 
@@ -21,8 +22,8 @@ struct transport_state
 
 struct connection_status
 {
-  std::optional<transport_state> internet;
-  std::optional<transport_state> bluetooth;
+  std::vector<transport_state> internet;///< One entry per relay
+  std::vector<transport_state> bluetooth;
 };
 
 class connection_monitor
@@ -54,7 +55,9 @@ public:
 
 private:
   std::shared_ptr<async::async_queue<events::display_filter_input_t>> display_out_queue_;
-  std::unordered_map<events::transport_type, transport_state> states_;
+
+  /// By transport type and URL
+  std::map<std::pair<events::transport_type, std::string>, transport_state> states_;
 };
 
 }// namespace radix_relay::core

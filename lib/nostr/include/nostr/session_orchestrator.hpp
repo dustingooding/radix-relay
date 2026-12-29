@@ -24,6 +24,7 @@
 #include <nostr/events.hpp>
 #include <nostr/message_handler.hpp>
 #include <nostr/protocol.hpp>
+#include <set>
 #include <signal_types/signal_types.hpp>
 #include <spdlog/spdlog.h>
 #include <string>
@@ -133,6 +134,7 @@ private:
   struct published_message
   {
     std::string peer_rdx;///< RDX fingerprint of the recipient
+    std::set<std::string> undecided_relays{};///< URLs of the relays that have not refused it
     bool is_reported{ false };///< Whether the user knows that it is waiting
   };
 
@@ -167,7 +169,7 @@ private:
   std::shared_ptr<async::async_queue<core::events::connection_monitor::in_t>> connection_monitor_out_queue_;
   std::vector<discovered_bundle> discovered_bundles_;
   std::unordered_map<std::string, published_message> published_messages_;///< By event ID, until a relay accepts them
-  bool connected_{ false };
+  std::set<std::string> connected_relays_;///< By URL
 
   /**
    * @brief Emits an event to the transport queue.
@@ -211,7 +213,7 @@ private:
       return;
     }
 
-    if (connected_) {
+    if (not connected_relays_.empty()) {
       publish_messages(resend::no);
     } else {
       const auto contact = bridge_->lookup_contact(cmd.peer);
@@ -227,7 +229,7 @@ private:
    */
   auto handle(const core::events::retry_messages & /*evt*/) -> void
   {
-    if (not connected_) { return; }
+    if (connected_relays_.empty()) { return; }
 
     for (auto &[event_id, message] : published_messages_) { report_waiting(message); }
     publish_messages(resend::yes);
@@ -237,8 +239,9 @@ private:
    * @brief Publishes the messages that no relay has accepted.
    *
    * @param again Whether to include messages that were published before
+   * @param relay_url Relay to send those messages to, or empty for all relays. New messages go to all relays.
    */
-  auto publish_messages(resend again) -> void
+  auto publish_messages(resend again, const std::string &relay_url = "") -> void
   {
     const auto prepared = bridge_->prepare_messages();
 
@@ -254,12 +257,20 @@ private:
              == prepared.ready.end();
     });
     for (const auto &message : prepared.ready) {
-      const auto is_new =
-        published_messages_.try_emplace(message.event_id, published_message{ .peer_rdx = message.peer_rdx }).second;
-      if (is_new or again == resend::yes) {
-        emit_transport_event(core::events::transport::send{ .message_id = core::uuid_generator::generate(),
-          .bytes = nostr::message_handler<Bridge>::to_publish_request(message.event_json) });
+      const auto [published, is_new] =
+        published_messages_.try_emplace(message.event_id, published_message{ .peer_rdx = message.peer_rdx });
+      if (not is_new and again == resend::no) { continue; }
+
+      const auto target = is_new ? std::string{} : relay_url;
+      auto &undecided_relays = published->second.undecided_relays;
+      if (target.empty()) {
+        undecided_relays = connected_relays_;
+      } else {
+        undecided_relays.insert(target);
       }
+      emit_transport_event(core::events::transport::send{ .message_id = core::uuid_generator::generate(),
+        .bytes = nostr::message_handler<Bridge>::to_publish_request(message.event_json),
+        .url = target });
     }
   }
 
@@ -267,8 +278,9 @@ private:
    * @brief Handles a relay's answer to an event that may hold one of our messages.
    *
    * @param answer OK message from the relay
+   * @param relay_url Relay that sent the answer
    */
-  auto handle_message_answer(const nostr::protocol::ok &answer) -> void
+  auto handle_message_answer(const nostr::protocol::ok &answer, const std::string &relay_url) -> void
   {
     if (answer.accepted) {
       const auto peer_rdx = bridge_->record_message_accepted(answer.event_id);
@@ -281,8 +293,9 @@ private:
     }
 
     if (const auto message = published_messages_.find(answer.event_id); message != published_messages_.end()) {
-      spdlog::warn("[session_orchestrator] Relay refused a message: {}", answer.message);
-      report_waiting(message->second);
+      spdlog::warn("[session_orchestrator] {} refused a message: {}", relay_url, answer.message);
+      message->second.undecided_relays.erase(relay_url);
+      if (message->second.undecided_relays.empty()) { report_waiting(message->second); }
     }
   }
 
@@ -420,27 +433,30 @@ private:
    */
   auto handle(const core::events::subscribe &cmd) -> void
   {
-    subscribe(cmd, []() -> void {});
+    subscribe(cmd, "", []() -> void {});
   }
 
   /**
-   * @brief Sends a subscription request to the relay.
+   * @brief Sends a subscription request to one relay or all relays.
    *
    * @param cmd Subscribe command with JSON filter
-   * @param on_stored_events_delivered Called once the relay has sent every stored event
+   * @param relay_url Relay to subscribe to, or empty for all relays
+   * @param on_stored_events_delivered Called once a relay has sent every stored event
    */
-  auto subscribe(const core::events::subscribe &cmd, std::function<void()> on_stored_events_delivered) -> void
+  auto subscribe(const core::events::subscribe &cmd,
+    const std::string &relay_url,
+    std::function<void()> on_stored_events_delivered) -> void
   {
     boost::asio::co_spawn(
       *io_context_,
       // NOLINTNEXTLINE(cppcoreguidelines-avoid-capturing-lambda-coroutines)
-      [self = this->shared_from_this(),
-        cmd,
-        on_delivered = std::move(on_stored_events_delivered)]() -> boost::asio::awaitable<void> {
+      [self = this->shared_from_this(), cmd, relay_url, on_delivered = std::move(on_stored_events_delivered)]()
+        -> boost::asio::awaitable<void> {
         auto [subscription_id, bytes] = self->handler_.handle(cmd);
 
-        core::events::transport::send transport_cmd{ .message_id = core::uuid_generator::generate(),
-          .bytes = std::move(bytes) };
+        core::events::transport::send transport_cmd{
+          .message_id = core::uuid_generator::generate(), .bytes = std::move(bytes), .url = relay_url
+        };
         self->emit_transport_event(transport_cmd);
 
         try {
@@ -461,7 +477,14 @@ private:
    *
    * @param cmd Subscribe identities command
    */
-  auto handle(const core::events::subscribe_identities & /*cmd*/) -> void
+  auto handle(const core::events::subscribe_identities & /*cmd*/) -> void { subscribe_to_identities(""); }
+
+  /**
+   * @brief Subscribes to bundle announcements.
+   *
+   * @param relay_url Relay to subscribe to, or empty for all relays
+   */
+  auto subscribe_to_identities(const std::string &relay_url) -> void
   {
     const auto subscription_id = core::uuid_generator::generate();
     nostr::protocol::validate_subscription_id(subscription_id);
@@ -470,7 +493,7 @@ private:
       static_cast<std::underlying_type_t<nostr::protocol::kind>>(nostr::protocol::kind::bundle_announcement));
     const std::string subscription_json =
       R"(["REQ",")" + subscription_id + R"(",{"kinds":[)" + kind_value + R"(],"#d":["radix_prekey_bundle_v1"]}])";
-    handle(core::events::subscribe{ .subscription_json = subscription_json });
+    subscribe(core::events::subscribe{ .subscription_json = subscription_json }, relay_url, []() -> void {});
   }
 
   /**
@@ -527,7 +550,14 @@ private:
    *
    * @param cmd Subscribe messages command
    */
-  auto handle(const core::events::subscribe_messages & /*cmd*/) -> void
+  auto handle(const core::events::subscribe_messages & /*cmd*/) -> void { subscribe_to_messages(""); }
+
+  /**
+   * @brief Subscribes to incoming messages, starting with those that arrived since the last subscription.
+   *
+   * @param relay_url Relay to subscribe to, or empty for all relays
+   */
+  auto subscribe_to_messages(const std::string &relay_url) -> void
   {
     const auto subscription_id = core::uuid_generator::generate();
     nostr::protocol::validate_subscription_id(subscription_id);
@@ -538,6 +568,7 @@ private:
     // the relay has delivered all of them
     const auto subscribed_at = static_cast<std::uint64_t>(std::time(nullptr));
     subscribe(core::events::subscribe{ .subscription_json = subscription_json },
+      relay_url,
       [bridge = bridge_, subscribed_at]() -> void { bridge->record_messages_synced(subscribed_at); });
   }
 
@@ -567,7 +598,7 @@ private:
           auto ok_msg = nostr::protocol::ok::deserialize(json_str);
           if (ok_msg) {
             tracker_->resolve(ok_msg->event_id, *ok_msg);
-            handle_message_answer(*ok_msg);
+            handle_message_answer(*ok_msg, evt.url);
             nostr::events::incoming::ok evt_inner{ *ok_msg };
             handler_.handle(evt_inner);
           } else {
@@ -714,7 +745,7 @@ private:
    */
   auto handle(const core::events::maintain_keys & /*evt*/) -> void
   {
-    if (not connected_) { return; }
+    if (connected_relays_.empty()) { return; }
 
     std::ignore = bridge_->perform_key_maintenance();
 
@@ -733,14 +764,14 @@ private:
   {
     emit_connection_monitor_event(evt);
 
-    spdlog::info("[session_orchestrator] Transport connected, performing key maintenance");
-    connected_ = true;
+    spdlog::info("[session_orchestrator] Connected to {}, performing key maintenance", evt.url);
+    connected_relays_.insert(evt.url);
     handle(core::events::maintain_keys{});
 
     spdlog::info("[session_orchestrator] Subscribing to identities and messages");
-    handle(core::events::subscribe_identities{});
-    handle(core::events::subscribe_messages{});
-    publish_messages(resend::yes);
+    subscribe_to_identities(evt.url);
+    subscribe_to_messages(evt.url);
+    publish_messages(resend::yes, evt.url);
   }
 
   /**
@@ -752,8 +783,8 @@ private:
   {
     emit_connection_monitor_event(evt);
 
-    connected_ = false;
-    spdlog::error("[session_orchestrator] Transport connect failed: {}", evt.error_message);
+    connected_relays_.erase(evt.url);
+    spdlog::error("[session_orchestrator] Connecting to {} failed: {}", evt.url, evt.error_message);
     std::ignore = bridge_;
   }
 
@@ -777,7 +808,7 @@ private:
   {
     emit_connection_monitor_event(evt);
 
-    spdlog::error("[session_orchestrator] Transport send failed: {}", evt.error_message);
+    spdlog::error("[session_orchestrator] Sending to {} failed: {}", evt.url, evt.error_message);
     std::ignore = bridge_;
   }
 
@@ -790,8 +821,8 @@ private:
   {
     emit_connection_monitor_event(evt);
 
-    spdlog::info("[session_orchestrator] Transport disconnected");
-    connected_ = false;
+    spdlog::info("[session_orchestrator] Disconnected from {}", evt.url);
+    connected_relays_.erase(evt.url);
     std::ignore = bridge_;
   }
 };
