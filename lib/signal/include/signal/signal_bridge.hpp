@@ -138,6 +138,27 @@ public:
   [[nodiscard]] auto needs_new_bundle() const -> bool;
 
   /**
+   * @brief Stores a relay that the user has added, so that the app connects to it at every start.
+   *
+   * @param relay_url URL of the relay
+   */
+  auto save_relay(const std::string &relay_url) const -> void;
+
+  /**
+   * @brief Removes a stored relay.
+   *
+   * @param relay_url URL of the relay
+   */
+  auto forget_relay(const std::string &relay_url) const -> void;
+
+  /**
+   * @brief Returns the stored relays.
+   *
+   * @return Relay URLs in the order in which the user added them
+   */
+  [[nodiscard]] auto saved_relays() const -> std::vector<std::string>;
+
+  /**
    * @brief Generates a signed prekey bundle announcement.
    *
    * @param version Protocol version string

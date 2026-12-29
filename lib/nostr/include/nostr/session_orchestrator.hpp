@@ -852,6 +852,13 @@ private:
   }
 
   /**
+   * @brief Saves a relay that the user has added, so that the app connects to it at the next start.
+   *
+   * @param evt Relay added event from transport
+   */
+  auto handle(const core::events::transport::relay_added &evt) -> void { bridge_->save_relay(evt.url); }
+
+  /**
    * @brief Handles transport connected event by performing key maintenance and subscribing.
    *
    * @param evt Connected event from transport
@@ -920,7 +927,7 @@ private:
     spdlog::info("[session_orchestrator] Disconnected from {}", evt.url);
     connected_relays_.erase(evt.url);
     announcement_.undecided_relays.erase(evt.url);
-    std::ignore = bridge_;
+    if (evt.is_final) { bridge_->forget_relay(evt.url); }
   }
 };
 

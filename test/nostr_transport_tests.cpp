@@ -7,6 +7,7 @@
 #include <boost/asio/experimental/channel_error.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
+#include <concepts>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -16,6 +17,14 @@
 #include <vector>
 
 namespace radix_relay::nostr::test {
+
+namespace {
+  auto take_relay_added(async::async_queue<core::events::session_orchestrator::in_t> &queue) -> bool
+  {
+    const auto event = queue.try_pop();
+    return event.has_value() and std::holds_alternative<core::events::transport::relay_added>(*event);
+  }
+}// namespace
 
 TEST_CASE("Transport processes connect command and establishes connection", "[nostr][transport][queue]")
 {
@@ -58,6 +67,7 @@ TEST_CASE("Transport pushes connected event with correct URL after connection", 
 
   io_context->run();
 
+  CHECK(take_relay_added(*out_queue));
   CHECK(out_queue->size() == 1);
 
   io_context->restart();
@@ -87,6 +97,7 @@ TEST_CASE("Transport emits bytes_received event when WebSocket receives data", "
   io_context->run();
   io_context->restart();
 
+  CHECK(take_relay_added(*out_queue));
   CHECK(out_queue->size() == 1);
   auto clear_future = boost::asio::co_spawn(*io_context, out_queue->pop(), boost::asio::use_future);
   io_context->run();
@@ -129,6 +140,7 @@ TEST_CASE("Transport processes send command and writes data to WebSocket", "[nos
   io_context->run();
   io_context->restart();
 
+  CHECK(take_relay_added(*out_queue));
   CHECK(out_queue->size() == 1);
   auto clear_future2 = boost::asio::co_spawn(*io_context, out_queue->pop(), boost::asio::use_future);
   io_context->run();
@@ -163,6 +175,7 @@ TEST_CASE("Transport pushes sent event with message ID after sending data", "[no
   io_context->run();
   io_context->restart();
 
+  CHECK(take_relay_added(*out_queue));
   CHECK(out_queue->size() == 1);
   auto clear_future2 = boost::asio::co_spawn(*io_context, out_queue->pop(), boost::asio::use_future);
   io_context->run();
@@ -204,6 +217,7 @@ TEST_CASE("Transport pushes disconnected event after processing disconnect comma
   io_context->run();
   io_context->restart();
 
+  CHECK(take_relay_added(*out_queue));
   CHECK(out_queue->size() == 1);
   auto clear_future3 = boost::asio::co_spawn(*io_context, out_queue->pop(), boost::asio::use_future);
   io_context->run();
@@ -290,7 +304,12 @@ struct transport_fixture
 
   template<typename Event> [[nodiscard]] auto pop() const -> std::optional<Event>
   {
-    const auto event = out_queue->try_pop();
+    auto event = out_queue->try_pop();
+    if constexpr (not std::same_as<Event, core::events::transport::relay_added>) {
+      while (event.has_value() and std::holds_alternative<core::events::transport::relay_added>(*event)) {
+        event = out_queue->try_pop();
+      }
+    }
     if (not event.has_value() or not std::holds_alternative<Event>(*event)) { return std::nullopt; }
     return std::get<Event>(*event);
   }
@@ -428,6 +447,22 @@ TEST_CASE("Transport does not add the same relay twice", "[nostr][transport][rel
   fixture.process({ core::events::transport::connect{ .url = "wss://Relay.example:443/" } });
 
   CHECK(fixture.streams.size() == 1);
+}
+
+TEST_CASE("Transport reports a relay as added even if it cannot be reached", "[nostr][transport][relays]")
+{
+  transport_fixture fixture;
+  fixture.stream->set_connect_failure(true);
+
+  fixture.process({ core::events::transport::connect{ .url = "ws://unsupported.example" },
+    core::events::transport::connect{ .url = "Relay.example" },
+    core::events::transport::connect{ .url = "wss://relay.example" } });
+
+  std::vector<std::string> added;
+  while (const auto event = fixture.out_queue->try_pop()) {
+    if (const auto *relay = std::get_if<core::events::transport::relay_added>(&*event)) { added.push_back(relay->url); }
+  }
+  CHECK(added == std::vector<std::string>{ "wss://relay.example" });
 }
 
 TEST_CASE("Transport keeps other relays when one of them is lost", "[nostr][transport][relays]")

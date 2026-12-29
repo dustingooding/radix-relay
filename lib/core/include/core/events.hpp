@@ -245,6 +245,12 @@ namespace transport {
     std::string url;///< Transport endpoint URL
   };
 
+  /// Notification that a relay was added, before the first attempt to connect
+  struct relay_added
+  {
+    std::string url;///< Transport endpoint URL
+  };
+
   /// Notification of successful connection
   struct connected
   {
@@ -312,8 +318,9 @@ namespace transport {
 
   /// Concept for transport event types
   template<typename T>
-  concept Event = std::same_as<T, connected> or std::same_as<T, connect_failed> or std::same_as<T, sent>
-                  or std::same_as<T, send_failed> or std::same_as<T, bytes_received> or std::same_as<T, disconnected>;
+  concept Event = std::same_as<T, relay_added> or std::same_as<T, connected> or std::same_as<T, connect_failed>
+                  or std::same_as<T, sent> or std::same_as<T, send_failed> or std::same_as<T, bytes_received>
+                  or std::same_as<T, disconnected>;
 
   /// Variant type for transport input events
   using in_t = std::variant<connect, send, disconnect>;
@@ -390,6 +397,7 @@ namespace session_orchestrator {
     retry_messages,
     connect,
     transport::bytes_received,
+    transport::relay_added,
     transport::connected,
     transport::connect_failed,
     transport::sent,

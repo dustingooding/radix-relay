@@ -143,6 +143,7 @@ private:
       auto &relay = relays_[address.to_url()];
       if (relay == nullptr) {
         relay = std::make_shared<connection_t>(address, make_stream_(), io_context_, to_session_queue_, delays_);
+        emit_event(core::events::transport::relay_added{ .url = address.to_url() });
       }
       relay->connect();
     } catch (const std::runtime_error &e) {
