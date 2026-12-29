@@ -301,7 +301,7 @@ namespace transport {
   /// Notification of disconnection
   struct disconnected
   {
-    transport_type type;///< Type of transport
+    transport_type type{};///< Type of transport
     std::string url{};///< Transport endpoint URL
     bool is_final{};///< Whether the user asked for it, so that nothing connects again
   };
