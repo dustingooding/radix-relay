@@ -11,8 +11,8 @@ TEST_CASE("connection_monitor initially has empty transport states", "[connectio
 
   auto status = monitor.get_status();
 
-  CHECK_FALSE(status.internet.has_value());
-  CHECK_FALSE(status.bluetooth.has_value());
+  CHECK(status.internet.empty());
+  CHECK(status.bluetooth.empty());
 }
 
 TEST_CASE("connection_monitor tracks internet transport connection success", "[connection_monitor][internet]")
@@ -25,9 +25,9 @@ TEST_CASE("connection_monitor tracks internet transport connection success", "[c
   monitor.handle(event);
   auto status = monitor.get_status();
 
-  REQUIRE(status.internet.has_value());
-  if (status.internet.has_value()) {
-    const auto &state = *status.internet;
+  REQUIRE(status.internet.size() == 1);
+  if (status.internet.size() == 1) {
+    const auto &state = status.internet.front();
     CHECK(state.connected);
     CHECK(state.url == "wss://relay.damus.io");
     CHECK(state.error.empty());
@@ -45,7 +45,7 @@ TEST_CASE("connection_monitor internet connection does not affect bluetooth stat
   monitor.handle(event);
   auto status = monitor.get_status();
 
-  CHECK_FALSE(status.bluetooth.has_value());
+  CHECK(status.bluetooth.empty());
 }
 
 TEST_CASE("connection_monitor tracks internet transport connection failure", "[connection_monitor][internet]")
@@ -60,9 +60,9 @@ TEST_CASE("connection_monitor tracks internet transport connection failure", "[c
   monitor.handle(event);
   auto status = monitor.get_status();
 
-  REQUIRE(status.internet.has_value());
-  if (status.internet.has_value()) {
-    const auto &state = *status.internet;
+  REQUIRE(status.internet.size() == 1);
+  if (status.internet.size() == 1) {
+    const auto &state = status.internet.front();
     CHECK_FALSE(state.connected);
     CHECK(state.url == "wss://bad-relay.example.com");
     CHECK(state.error == "Connection timeout");
@@ -79,14 +79,15 @@ TEST_CASE("connection_monitor tracks internet transport disconnection", "[connec
     .type = events::transport_type::internet };
   monitor.handle(connect_event);
 
-  const events::transport::disconnected disconnect_event{ .type = events::transport_type::internet };
+  const events::transport::disconnected disconnect_event{ .type = events::transport_type::internet,
+    .url = "wss://relay.damus.io" };
   monitor.handle(disconnect_event);
 
   auto status = monitor.get_status();
 
-  REQUIRE(status.internet.has_value());
-  if (status.internet.has_value()) {
-    const auto &state = *status.internet;
+  REQUIRE(status.internet.size() == 1);
+  if (status.internet.size() == 1) {
+    const auto &state = status.internet.front();
     CHECK_FALSE(state.connected);
     CHECK(state.error.empty());
   }
@@ -102,9 +103,9 @@ TEST_CASE("connection_monitor tracks bluetooth transport connection success", "[
   monitor.handle(event);
   auto status = monitor.get_status();
 
-  REQUIRE(status.bluetooth.has_value());
-  if (status.bluetooth.has_value()) {
-    const auto &state = *status.bluetooth;
+  REQUIRE(status.bluetooth.size() == 1);
+  if (status.bluetooth.size() == 1) {
+    const auto &state = status.bluetooth.front();
     CHECK(state.connected);
     CHECK(state.url == "ble://device-123");
     CHECK(state.error.empty());
@@ -122,7 +123,7 @@ TEST_CASE("connection_monitor bluetooth connection does not affect internet stat
   monitor.handle(event);
   auto status = monitor.get_status();
 
-  CHECK_FALSE(status.internet.has_value());
+  CHECK(status.internet.empty());
 }
 
 TEST_CASE("connection_monitor handles both internet and bluetooth connections simultaneously",
@@ -141,16 +142,16 @@ TEST_CASE("connection_monitor handles both internet and bluetooth connections si
 
   auto status = monitor.get_status();
 
-  REQUIRE(status.internet.has_value());
-  if (status.internet.has_value()) {
-    const auto &inet_state = *status.internet;
+  REQUIRE(status.internet.size() == 1);
+  if (status.internet.size() == 1) {
+    const auto &inet_state = status.internet.front();
     CHECK(inet_state.connected);
     CHECK(inet_state.url == "wss://relay.damus.io");
   }
 
-  REQUIRE(status.bluetooth.has_value());
-  if (status.bluetooth.has_value()) {
-    const auto &bt_state = *status.bluetooth;
+  REQUIRE(status.bluetooth.size() == 1);
+  if (status.bluetooth.size() == 1) {
+    const auto &bt_state = status.bluetooth.front();
     CHECK(bt_state.connected);
     CHECK(bt_state.url == "ble://device-123");
   }
@@ -161,23 +162,23 @@ TEST_CASE("connection_monitor clears error state on successful connection", "[co
   const connection_monitor::out_queues_t queues{ .display = nullptr };
   connection_monitor monitor(queues);
 
-  const events::transport::connect_failed fail_event{ .url = "wss://bad-relay.example.com",
-    .error_message = "DNS resolution failed",
-    .type = events::transport_type::internet };
+  const events::transport::connect_failed fail_event{
+    .url = "wss://relay.example.com", .error_message = "DNS resolution failed", .type = events::transport_type::internet
+  };
   monitor.handle(fail_event);
 
-  const events::transport::connected success_event{ .url = "wss://good-relay.example.com",
+  const events::transport::connected success_event{ .url = "wss://relay.example.com",
     .type = events::transport_type::internet };
   monitor.handle(success_event);
 
   auto status = monitor.get_status();
 
-  REQUIRE(status.internet.has_value());
-  if (status.internet.has_value()) {
-    const auto &state = *status.internet;
+  REQUIRE(status.internet.size() == 1);
+  if (status.internet.size() == 1) {
+    const auto &state = status.internet.front();
     CHECK(state.connected);
     CHECK(state.error.empty());
-    CHECK(state.url == "wss://good-relay.example.com");
+    CHECK(state.url == "wss://relay.example.com");
   }
 }
 
@@ -190,16 +191,17 @@ TEST_CASE("connection_monitor handles send_failed events while remaining connect
     .type = events::transport_type::internet };
   monitor.handle(connect_event);
 
-  const events::transport::send_failed fail_event{
-    .message_id = "msg-456", .error_message = "Send timeout", .type = events::transport_type::internet
-  };
+  const events::transport::send_failed fail_event{ .message_id = "msg-456",
+    .error_message = "Send timeout",
+    .type = events::transport_type::internet,
+    .url = "wss://relay.damus.io" };
   monitor.handle(fail_event);
 
   auto status = monitor.get_status();
 
-  REQUIRE(status.internet.has_value());
-  if (status.internet.has_value()) {
-    const auto &state = *status.internet;
+  REQUIRE(status.internet.size() == 1);
+  if (status.internet.size() == 1) {
+    const auto &state = status.internet.front();
     CHECK(state.connected);
     CHECK(state.error == "Send timeout");
   }
@@ -289,9 +291,29 @@ TEST_CASE("connection_monitor emits display message for query_status with failed
     std::visit(
       [](const auto &evt) {
         if constexpr (std::same_as<std::decay_t<decltype(evt)>, radix_relay::core::events::display_message>) {
-          CHECK(evt.message.find("Internet: Failed (Connection timeout)") != std::string::npos);
+          CHECK(evt.message.find("Internet: Failed (wss://relay.fail.com: Connection timeout)") != std::string::npos);
         }
       },
       *msg);
   }
+}
+
+TEST_CASE("connection_monitor tracks every relay separately", "[connection_monitor][relays]")
+{
+  const connection_monitor::out_queues_t queues{ .display = nullptr };
+  connection_monitor monitor(queues);
+  constexpr auto internet = events::transport_type::internet;
+  monitor.handle(events::transport::connected{ .url = "wss://a.example", .type = internet });
+  monitor.handle(events::transport::connected{ .url = "wss://b.example", .type = internet });
+
+  monitor.handle(events::transport::disconnected{ .type = internet, .url = "wss://a.example" });
+  auto relays = monitor.get_status().internet;
+  REQUIRE(relays.size() == 2);
+  CHECK_FALSE(relays.at(0).connected);
+  CHECK(relays.at(1).connected);
+
+  monitor.handle(events::transport::disconnected{ .type = internet, .url = "wss://a.example", .is_final = true });
+  relays = monitor.get_status().internet;
+  REQUIRE(relays.size() == 1);
+  CHECK(relays.at(0).url == "wss://b.example");
 }

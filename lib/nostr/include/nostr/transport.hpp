@@ -5,63 +5,54 @@
 #include <core/error_logging.hpp>
 #include <core/events.hpp>
 #include <core/reconnect_backoff.hpp>
-#include <core/uuid_generator.hpp>
+#include <nostr/relay_address.hpp>
+#include <nostr/relay_connection.hpp>
 
 #include <boost/asio.hpp>
 #include <boost/asio/experimental/channel_error.hpp>
 #include <spdlog/spdlog.h>
 
-#include <chrono>
-#include <cstddef>
-#include <cstdint>
-#include <deque>
+#include <functional>
+#include <map>
 #include <memory>
-#include <span>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <variant>
-#include <vector>
 
 namespace radix_relay::nostr {
 
 /**
  * @brief Nostr WebSocket transport layer.
  *
- * @tparam WebSocketStream Type satisfying the transport_stream concept
+ * Keeps a connection to every relay that the user has connected to, and passes data and status
+ * changes of all of them to the session orchestrator.
  *
- * Manages WebSocket connection to Nostr relays, handling connection lifecycle,
- * message sending/receiving, and forwarding parsed events to the session orchestrator.
+ * @tparam WebSocketStream Type satisfying the transport_stream concept
  */
 template<concepts::transport_stream WebSocketStream> struct transport
 {
+  using stream_factory_t = std::function<std::shared_ptr<WebSocketStream>()>;
+
   /**
    * @brief Constructs a Nostr transport.
    *
-   * @param websocket_stream WebSocket stream implementation
+   * @param make_stream Creates the WebSocket stream for one relay
    * @param io_context Boost.Asio io_context for async operations
    * @param in_queue Queue for incoming transport commands
    * @param to_session_queue Queue for outgoing events to session orchestrator
-   * @param delays How long to wait before connecting again
+   * @param delays How long to wait before connecting to a relay again
    */
-  transport(const std::shared_ptr<WebSocketStream> &websocket_stream,
+  transport(stream_factory_t make_stream,
     const std::shared_ptr<boost::asio::io_context> &io_context,
     const std::shared_ptr<async::async_queue<core::events::transport::in_t>> &in_queue,
     const std::shared_ptr<async::async_queue<core::events::session_orchestrator::in_t>> &to_session_queue,
     core::reconnect_delays delays = {})
-    : ws_(websocket_stream), io_context_(io_context), in_queue_(in_queue), to_session_queue_(to_session_queue),
-      backoff_(delays), reconnect_timer_(*io_context)
+    : make_stream_(std::move(make_stream)), io_context_(io_context), in_queue_(in_queue),
+      to_session_queue_(to_session_queue), delays_(delays)
   {}
 
-  ~transport()
-  {
-    in_queue_->close();
-    if (connected_) {
-      connected_ = false;
-      ws_->async_close([](const boost::system::error_code & /*error*/, std::size_t /*bytes*/) {});
-    }
-  }
+  ~transport() { in_queue_->close(); }
 
   transport(const transport &) = delete;
   auto operator=(const transport &) -> transport & = delete;
@@ -112,6 +103,15 @@ template<concepts::transport_stream WebSocketStream> struct transport
   }
 
 private:
+  using connection_t = relay_connection<WebSocketStream>;
+
+  stream_factory_t make_stream_;
+  std::shared_ptr<boost::asio::io_context> io_context_;
+  std::shared_ptr<async::async_queue<core::events::transport::in_t>> in_queue_;
+  std::shared_ptr<async::async_queue<core::events::session_orchestrator::in_t>> to_session_queue_;
+  core::reconnect_delays delays_;
+  std::map<std::string, std::shared_ptr<connection_t>> relays_;///< By URL
+
   /**
    * @brief Passes an event to its handler.
    *
@@ -122,25 +122,6 @@ private:
     std::visit([this](const auto &evt) { this->handle(evt); }, event);
   }
 
-  bool connected_{ false };
-  std::shared_ptr<WebSocketStream> ws_;
-  std::shared_ptr<boost::asio::io_context> io_context_;
-  std::shared_ptr<async::async_queue<core::events::transport::in_t>> in_queue_;
-  std::shared_ptr<async::async_queue<core::events::session_orchestrator::in_t>> to_session_queue_;
-  static constexpr std::size_t max_message_size = 1024UL * 1024UL;
-  std::vector<std::byte> read_buffer_ = std::vector<std::byte>(max_message_size);
-  std::deque<core::events::transport::send> unsent_messages_;///< Oldest first; the first is being written
-  std::uint64_t connection_id_{ 0 };///< Tells results of the current connection from those of earlier ones
-
-  std::string relay_url_;///< Relay of the last connect command
-  core::reconnect_backoff backoff_;
-  boost::asio::steady_timer reconnect_timer_;
-  std::chrono::steady_clock::time_point connected_at_;
-
-  std::string host_;
-  std::string port_;
-  std::string path_;
-
   /**
    * @brief Emits an event to the session orchestrator queue.
    *
@@ -149,229 +130,66 @@ private:
   auto emit_event(core::events::session_orchestrator::in_t evt) -> void { to_session_queue_->push(std::move(evt)); }
 
   /**
-   * @brief Parses a WebSocket URL into host, port, and path components.
+   * @brief Adds a relay, or connects to a known one again without delay.
    *
-   * @param address URL to parse (supports wss:// scheme)
-   * @throws std::runtime_error if insecure ws:// scheme is used
-   */
-  auto parse_url(const std::string_view address) -> void
-  {
-    std::string addr_str(address);
-
-    if (addr_str.starts_with("ws://")) {
-      throw std::runtime_error("Insecure WebSocket (ws://) not supported. Use wss:// for security.");
-    }
-
-    port_ = "443";
-    path_ = "/";
-
-    static constexpr size_t wss_prefix_length = 6;
-
-    if (addr_str.starts_with("wss://")) {
-      addr_str = addr_str.substr(wss_prefix_length);
-      port_ = "443";
-    } else if (not addr_str.starts_with("http")) {
-      port_ = "443";
-    }
-
-    auto slash_pos = addr_str.find('/');
-    if (slash_pos != std::string::npos) {
-      host_ = addr_str.substr(0, slash_pos);
-      path_ = addr_str.substr(slash_pos);
-    } else {
-      host_ = addr_str;
-    }
-
-    auto colon_pos = host_.find(':');
-    if (colon_pos != std::string::npos) {
-      port_ = host_.substr(colon_pos + 1);
-      host_.resize(colon_pos);
-    }
-  }
-
-  /**
-   * @brief Initiates an asynchronous read operation.
-   */
-  auto start_read() -> void
-  {
-    ws_->async_read(boost::asio::buffer(read_buffer_),
-      [this, connection_id = connection_id_](const boost::system::error_code &error, std::size_t bytes_transferred) {
-        if (connection_id == connection_id_) { process_read(error, bytes_transferred); }
-      });
-  }
-
-  /**
-   * @brief Processes data from a completed read operation.
-   *
-   * @param error Error code from read operation
-   * @param bytes_transferred Number of bytes read
-   */
-  auto process_read(const boost::system::error_code &error, std::size_t bytes_transferred) -> void
-  {
-    if (error) {
-      spdlog::warn("[transport] Connection lost: {}", error.message());
-      abandon_connection("Connection lost");
-      emit_event(core::events::transport::disconnected{ .type = core::events::transport_type::internet });
-      backoff_.connection_lasted(std::chrono::steady_clock::now() - connected_at_);
-      connect_later();
-      return;
-    }
-
-    if (bytes_transferred > 0) {
-      std::vector<std::byte> bytes(
-        read_buffer_.begin(), read_buffer_.begin() + static_cast<std::ptrdiff_t>(bytes_transferred));
-      emit_event(core::events::transport::bytes_received{ .bytes = std::move(bytes) });
-    }
-    start_read();
-  }
-
-  /**
-   * @brief Fails unsent messages and ignores everything the current connection still reports.
-   *
-   * @param reason Error message for the unsent messages
-   */
-  auto abandon_connection(const std::string &reason) -> void
-  {
-    ++connection_id_;
-    connected_ = false;
-    for (const auto &message : std::exchange(unsent_messages_, {})) { emit_send_failed(message.message_id, reason); }
-  }
-
-  /**
-   * @brief Emits a send failure event.
-   *
-   * @param message_id ID of the message that was not sent
-   * @param reason Error message
-   */
-  auto emit_send_failed(const std::string &message_id, const std::string &reason) -> void
-  {
-    emit_event(core::events::transport::send_failed{
-      .message_id = message_id, .error_message = reason, .type = core::events::transport_type::internet });
-  }
-
-  /**
-   * @brief Connects again after a delay, unless another command changes the connection first.
-   */
-  auto connect_later() -> void
-  {
-    const auto delay = backoff_.next_delay();
-    spdlog::info("[transport] Connecting to {} again in {} ms", relay_url_, delay.count());
-    reconnect_timer_.expires_after(delay);
-    reconnect_timer_.async_wait([this, connection_id = connection_id_](const boost::system::error_code &error) {
-      if (error or connection_id != connection_id_) { return; }
-      open_connection();
-    });
-  }
-
-  /**
-   * @brief Handles a connect command by replacing any existing WebSocket connection.
-   *
-   * Stays connected to the relay until another connect or disconnect command.
+   * Stays connected to the relay until a disconnect command.
    *
    * @param evt Connect event with relay URL
    */
   auto handle(const core::events::transport::connect &evt) -> void
   {
     try {
-      parse_url(evt.url);
+      const auto address = relay_address::parse(evt.url);
+      auto &relay = relays_[address.to_url()];
+      if (relay == nullptr) {
+        relay = std::make_shared<connection_t>(address, make_stream_(), io_context_, to_session_queue_, delays_);
+      }
+      relay->connect();
     } catch (const std::runtime_error &e) {
-      core::events::transport::connect_failed failed{
-        .url = evt.url, .error_message = e.what(), .type = core::events::transport_type::internet
-      };
-      emit_event(std::move(failed));
-      return;
+      emit_event(core::events::transport::connect_failed{
+        .url = evt.url, .error_message = e.what(), .type = core::events::transport_type::internet });
     }
-
-    relay_url_ = evt.url;
-    backoff_.reset();
-    open_connection();
   }
 
   /**
-   * @brief Connects to the current relay.
-   */
-  auto open_connection() -> void
-  {
-    reconnect_timer_.cancel();
-    abandon_connection("Connection replaced");
-    ws_->async_connect({ .host = host_, .port = port_, .path = path_ },
-      [this, connection_id = connection_id_, url = relay_url_](
-        const boost::system::error_code &error_code, std::size_t /*bytes*/) {
-        if (connection_id != connection_id_) { return; }
-
-        if (not error_code) {
-          connected_ = true;
-          connected_at_ = std::chrono::steady_clock::now();
-          start_read();
-          core::events::transport::connected connected_evt{ .url = url,
-            .type = core::events::transport_type::internet };
-          emit_event(std::move(connected_evt));
-        } else {
-          core::events::transport::connect_failed failed{
-            .url = url, .error_message = error_code.message(), .type = core::events::transport_type::internet
-          };
-          emit_event(std::move(failed));
-          connect_later();
-        }
-      });
-  }
-
-  /**
-   * @brief Handles a send command by transmitting bytes over WebSocket.
+   * @brief Sends data to one relay, or to every connected relay.
    *
-   * @param evt Send event with message ID and data bytes
+   * @param evt Send event with message ID, data and optional relay URL
    */
   auto handle(const core::events::transport::send &evt) -> void
   {
-    if (not connected_) {
-      emit_send_failed(evt.message_id, "Not connected");
-      return;
+    bool has_receiver = false;
+    for (const auto &[url, relay] : relays_) {
+      if (evt.url.empty() ? relay->is_connected() : evt.url == url) {
+        relay->send(evt);
+        has_receiver = true;
+      }
     }
-
-    unsent_messages_.push_back(evt);
-    if (unsent_messages_.size() == 1) { write_next_message(); }
+    if (not has_receiver) {
+      emit_event(core::events::transport::send_failed{ .message_id = evt.message_id,
+        .error_message = "Not connected",
+        .type = core::events::transport_type::internet,
+        .url = evt.url });
+    }
   }
 
   /**
-   * @brief Writes the oldest unsent message. The WebSocket allows only one write at a time.
-   */
-  auto write_next_message() -> void
-  {
-    const auto data = std::make_shared<const std::vector<std::byte>>(unsent_messages_.front().bytes);
-
-    ws_->async_write(std::span<const std::byte>(*data),
-      [this, connection_id = connection_id_, data](
-        const boost::system::error_code &error, std::size_t bytes_transferred) {
-        if (connection_id != connection_id_) { return; }
-
-        const auto message_id = unsent_messages_.front().message_id;
-        unsent_messages_.pop_front();
-        if (error) {
-          spdlog::error("[transport] Write failed: {} (attempted {} bytes)", error.message(), data->size());
-          emit_send_failed(message_id, error.message());
-        } else {
-          spdlog::trace("[transport] Wrote {} bytes", bytes_transferred);
-          emit_event(
-            core::events::transport::sent{ .message_id = message_id, .type = core::events::transport_type::internet });
-        }
-        if (not unsent_messages_.empty()) { write_next_message(); }
-      });
-  }
-
-  /**
-   * @brief Handles a disconnect command by closing the WebSocket connection.
+   * @brief Forgets one relay, or all of them, and closes the connections.
    *
-   * @param evt Disconnect event
+   * @param evt Disconnect event with optional relay URL
    */
-  auto handle(const core::events::transport::disconnect & /*evt*/) -> void
+  auto handle(const core::events::transport::disconnect &evt) -> void
   {
-    reconnect_timer_.cancel();
-    abandon_connection("Disconnected");
-    ws_->async_close(
-      [this, connection_id = connection_id_](const boost::system::error_code & /*error*/, std::size_t /*bytes*/) {
-        if (connection_id != connection_id_) { return; }
-        emit_event(core::events::transport::disconnected{ .type = core::events::transport_type::internet });
-      });
+    const auto url = evt.url.empty() ? std::string{} : relay_address::parse(evt.url).to_url();
+    const auto closed = std::erase_if(relays_, [&](const auto &entry) -> bool {
+      const auto &[relay_url, relay] = entry;
+      if (not url.empty() and url != relay_url) { return false; }
+      relay->abandon("Disconnected");
+      emit_event(core::events::transport::disconnected{
+        .type = core::events::transport_type::internet, .url = relay_url, .is_final = true });
+      return true;
+    });
+    if (closed == 0) { spdlog::warn("[transport] Not connected to {}", url.empty() ? "any relay" : url); }
   }
 };
 

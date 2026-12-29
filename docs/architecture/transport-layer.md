@@ -62,7 +62,7 @@ The transport layer provides a unified interface for multiple communication mech
 
 The Nostr transport implementation includes:
 
-- Connecting to real Nostr relays (e.g., relay.damus.io)
+- Connecting to real Nostr relays (e.g., relay.primal.net)
 - Publishing pre-key bundles
 - Discovering peer bundles
 - Establishing encrypted sessions

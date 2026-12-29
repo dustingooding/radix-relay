@@ -86,7 +86,6 @@ auto main(int argc, char **argv) -> int
       io_context, display_filter_queue, core::display_filter::out_queues_t{ .ui = ui_event_queue });
 
     auto request_tracker = std::make_shared<nostr::request_tracker>(io_context);
-    auto websocket = std::make_shared<transport::websocket_stream>(io_context);
 
     auto orchestrator = std::make_shared<nostr::session_orchestrator<bridge_t, nostr::request_tracker>>(bridge,
       request_tracker,
@@ -97,7 +96,10 @@ auto main(int argc, char **argv) -> int
       connection_monitor_queue);
 
     auto transport = std::make_shared<nostr::transport<transport::websocket_stream>>(
-      websocket, io_context, transport_queue, session_queue);
+      [io_context]() { return std::make_shared<transport::websocket_stream>(io_context); },
+      io_context,
+      transport_queue,
+      session_queue);
 
     auto command_parser = std::make_shared<core::command_parser<bridge_t>>(bridge);
 

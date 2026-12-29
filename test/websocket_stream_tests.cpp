@@ -122,10 +122,12 @@ struct connection_fixture
   std::shared_ptr<async::async_queue<core::events::session_orchestrator::in_t>> out_queue{
     std::make_shared<async::async_queue<core::events::session_orchestrator::in_t>>(io_context)
   };
-  nostr::transport<websocket_stream> subject{ std::make_shared<websocket_stream>(io_context, trust_test_server()),
+  nostr::transport<websocket_stream> subject{
+    [io_context = io_context]() { return std::make_shared<websocket_stream>(io_context, trust_test_server()); },
     io_context,
     in_queue,
-    out_queue };
+    out_queue
+  };
 
   static auto trust_test_server() -> boost::asio::ssl::context
   {

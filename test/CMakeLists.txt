@@ -76,6 +76,7 @@ add_catch_test(NAME nostr_message_handler_tests SOURCES nostr_message_handler_te
 add_catch_test(NAME nostr_protocol_tests SOURCES nostr_protocol_tests.cpp LIBS radix_relay::nostr)
 add_catch_test(NAME nostr_request_tracker_tests SOURCES nostr_request_tracker_tests.cpp LIBS radix_relay::nostr)
 add_catch_test(NAME nostr_signing_tests SOURCES nostr_signing_tests.cpp LIBS radix_relay::nostr;radix_relay::platform;radix_relay::signal)
+add_catch_test(NAME relay_address_tests SOURCES relay_address_tests.cpp LIBS radix_relay::nostr)
 add_catch_test(NAME nostr_transport_tests SOURCES nostr_transport_tests.cpp LIBS radix_relay::nostr;radix_relay::transport)
 add_catch_test(NAME periodic_event_tests SOURCES periodic_event_tests.cpp)
 add_catch_test(NAME reconnect_backoff_tests SOURCES reconnect_backoff_tests.cpp)

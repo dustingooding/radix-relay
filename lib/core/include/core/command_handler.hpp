@@ -56,7 +56,7 @@ auto make_command_handler(std::shared_ptr<Bridge> bridge,
         "  /broadcast <message>          Send to all local peers\n"
         "  /chat <contact>               Enter chat mode with contact\n"
         "  /connect <relay>              Add Nostr relay\n"
-        "  /disconnect                   Disconnect from Nostr relay\n"
+        "  /disconnect [relay]           Remove one Nostr relay, or all of them\n"
         "  /identities                   List discovered identities\n"
         "  /leave                        Exit chat mode\n"
         "  /mode <internet|mesh|hybrid>  Switch transport mode\n"
@@ -157,9 +157,9 @@ auto make_command_handler(std::shared_ptr<Bridge> bridge,
       }
     },
 
-    [ctx](const events::disconnect &) {
-      ctx->transport_queue->push(events::transport::disconnect{});
-      ctx->emit("Disconnecting from Nostr relay\n");
+    [ctx](const events::disconnect &command) {
+      ctx->transport_queue->push(events::transport::disconnect{ .url = command.relay });
+      ctx->emit("Disconnecting from {}\n", command.relay.empty() ? "all Nostr relays" : command.relay);
     },
 
     [ctx](const events::trust &command) {

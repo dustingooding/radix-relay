@@ -170,6 +170,8 @@ private:
     handlers_.push_back(prefix_match<events::connect>(
       "/connect ", [](const std::string &args) { return events::connect{ .relay = args }; }));
     handlers_.push_back(exact_match<events::disconnect>("/disconnect"));
+    handlers_.push_back(prefix_match<events::disconnect>(
+      "/disconnect ", [](const std::string &args) { return events::disconnect{ .relay = args }; }));
 
     // Contact/identity management
     handlers_.push_back(exact_match<events::identities>("/identities"));
