@@ -115,18 +115,27 @@ public:
     -> std::optional<bundle_announcement_t>;
 
   /**
-   * @brief Records that a relay holds one of our bundle announcements.
+   * @brief Returns our bundle announcement or its withdrawal, unless a relay has accepted it already.
    *
-   * @param event_id ID of the accepted event
+   * @param relay_url URL of the relay
+   * @return Nostr event JSON, or std::nullopt if the relay needs nothing
    */
-  auto record_bundle_accepted(const std::string &event_id) const -> void;
+  [[nodiscard]] auto announcement_for_relay(const std::string &relay_url) const -> std::optional<std::string>;
 
   /**
-   * @brief Checks whether our bundle must be published (again).
+   * @brief Records that a relay accepted an event from announcement_for_relay().
    *
-   * @return true if the user wants to be found, but no relay has accepted a bundle with our newest keys
+   * @param relay_url URL of the relay
+   * @param event_id ID of the accepted event
    */
-  [[nodiscard]] auto needs_bundle_publication() const -> bool;
+  auto record_announcement_accepted(const std::string &relay_url, const std::string &event_id) const -> void;
+
+  /**
+   * @brief Checks whether a new bundle must be generated.
+   *
+   * @return true if the user wants to be found, but the published bundle does not hold our newest keys
+   */
+  [[nodiscard]] auto needs_new_bundle() const -> bool;
 
   /**
    * @brief Generates a signed prekey bundle announcement.
@@ -170,22 +179,26 @@ public:
   [[nodiscard]] auto sign_nostr_event(const std::string &event_json) const -> std::string;
 
   /**
-   * @brief Creates a Nostr subscription filter for messages to this node.
+   * @brief Starts to fetch the messages that a relay has stored for this node.
    *
+   * @param relay_url URL of the relay
    * @param subscription_id Subscription identifier
-   * @param since_timestamp Start of the subscription. By default, it starts early enough to
-   * include everything published since the last sync.
-   * @return REQ message JSON
+   * @return REQ message JSON, which also subscribes to new messages
    */
-  [[nodiscard]] auto create_subscription_for_self(const std::string &subscription_id,
-    std::uint64_t since_timestamp = 0) const -> std::string;
+  [[nodiscard]] auto start_message_sync(const std::string &relay_url, const std::string &subscription_id) const
+    -> std::string;
 
   /**
-   * @brief Records when the relay had delivered every message stored for this node.
+   * @brief Continues after a relay has delivered the stored events for the last request.
    *
-   * @param timestamp Unix timestamp in seconds
+   * @param relay_url URL of the relay
+   * @param subscription_id Subscription identifier for the next request
+   * @param events JSON of every event that the relay delivered for the last request, after processing them
+   * @return REQ message JSON for older messages, or std::nullopt if the relay has delivered everything
    */
-  auto record_messages_synced(std::uint64_t timestamp) const -> void;
+  [[nodiscard]] auto continue_message_sync(const std::string &relay_url,
+    const std::string &subscription_id,
+    const std::vector<std::string> &events) const -> std::optional<std::string>;
 
   /**
    * @brief Performs periodic key maintenance and rotation.

@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <concepts/signal_bridge.hpp>
 #include <core/contact_info.hpp>
+#include <cstddef>
 #include <optional>
+#include <set>
 #include <signal_types/signal_types.hpp>
 #include <stdexcept>
 #include <string>
@@ -16,9 +18,11 @@ struct test_double_signal_bridge
   mutable std::vector<std::string> called_methods;
   std::string fingerprint_to_return = "RDX:test_fingerprint";
   mutable std::vector<radix_relay::core::contact_info> contacts_to_return;
-  mutable std::uint64_t messages_synced_at = 0;
-  mutable std::string accepted_bundle_id;
-  bool bundle_needs_publication = false;
+  mutable std::string announcement_json;///< Our newest bundle announcement or withdrawal
+  mutable std::set<std::string> relays_with_announcement;
+  mutable bool new_bundle_needed = false;
+  mutable std::vector<std::size_t> fetched_pages;///< Number of events in each page
+  mutable std::vector<std::string> synced_relays;
   std::string alias_error;///< Makes assign_contact_alias throw unless empty
   std::string queue_error;///< Makes queue_message throw unless empty
   mutable radix_relay::signal::prepared_messages messages_to_prepare;
@@ -96,33 +100,25 @@ struct test_double_signal_bridge
   auto generate_prekey_bundle_announcement(const std::string & /*version*/) const -> radix_relay::signal::bundle_info
   {
     called_methods.push_back("generate_prekey_bundle_announcement");
-    return {
-      .announcement_json = R"({
-        "id": "test_bundle_event_id",
-        "pubkey": "test_pubkey",
-        "created_at": 1234567890,
-        "kind": 30078,
-        "tags": [["d", "radix_prekey_bundle_v1"], ["v", "test-0.1.0"]],
-        "content": "test_bundle_content_base64",
-        "sig": "test_signature"
-      })",
-      .signed_pre_key_id = 1,
-      .kyber_pre_key_id = 1,
-    };
+    new_bundle_needed = false;
+    return { .announcement_json = announce("test_bundle_content"), .signed_pre_key_id = 1, .kyber_pre_key_id = 1 };
   }
 
   auto generate_empty_bundle_announcement(const std::string & /*version*/) const -> std::string
   {
     called_methods.push_back("generate_empty_bundle_announcement");
-    return R"({
-      "id": "test_empty_bundle_event_id",
-      "pubkey": "test_pubkey",
-      "created_at": 1234567890,
-      "kind": 30078,
-      "tags": [["d", "radix_prekey_bundle_v1"]],
-      "content": "",
-      "sig": "test_signature"
-    })";
+    return announce("");
+  }
+
+  /// Announcements get the event IDs "announcement-1", "announcement-2" and so on
+  auto announce(const std::string &content) const -> std::string
+  {
+    const auto count =
+      call_count("generate_prekey_bundle_announcement") + call_count("generate_empty_bundle_announcement");
+    relays_with_announcement.clear();
+    announcement_json =
+      R"({"id":"announcement-)" + std::to_string(count) + R"(","kind":30078,"tags":[],"content":")" + content + R"("})";
+    return announcement_json;
   }
 
   auto read_bundle_announcement(const std::string & /*event_json*/) const
@@ -132,16 +128,23 @@ struct test_double_signal_bridge
     return std::nullopt;
   }
 
-  auto record_bundle_accepted(const std::string &event_id) const -> void
+  auto announcement_for_relay(const std::string &relay_url) const -> std::optional<std::string>
   {
-    called_methods.push_back("record_bundle_accepted");
-    accepted_bundle_id = event_id;
+    called_methods.push_back("announcement_for_relay");
+    if (announcement_json.empty() or relays_with_announcement.contains(relay_url)) { return std::nullopt; }
+    return announcement_json;
   }
 
-  auto needs_bundle_publication() const -> bool
+  auto record_announcement_accepted(const std::string &relay_url, const std::string & /*event_id*/) const -> void
   {
-    called_methods.push_back("needs_bundle_publication");
-    return bundle_needs_publication;
+    called_methods.push_back("record_announcement_accepted");
+    relays_with_announcement.insert(relay_url);
+  }
+
+  auto needs_new_bundle() const -> bool
+  {
+    called_methods.push_back("needs_new_bundle");
+    return new_bundle_needed;
   }
 
   auto assign_contact_alias(const std::string & /*rdx*/, const std::string & /*alias*/) const -> void
@@ -174,22 +177,24 @@ struct test_double_signal_bridge
     return "{}";
   }
 
-  auto create_subscription_for_self(const std::string &subscription_id, std::uint64_t since_timestamp = 0) const
-    -> std::string
+  auto start_message_sync(const std::string & /*relay_url*/, const std::string &subscription_id) const -> std::string
   {
-    called_methods.push_back("create_subscription_for_self");
-    const auto timestamp_to_use = since_timestamp > 0 ? since_timestamp : messages_synced_at;
-    if (timestamp_to_use > 0) {
-      return R"(["REQ",")" + subscription_id + R"(",{"kinds":[1059],"#p":["test_pubkey"],"since":)"
-             + std::to_string(timestamp_to_use) + R"(}])";
-    }
+    called_methods.push_back("start_message_sync");
     return R"(["REQ",")" + subscription_id + R"(",{"kinds":[1059],"#p":["test_pubkey"]}])";
   }
 
-  auto record_messages_synced(std::uint64_t timestamp) const -> void
+  /// Asks for older messages until a page is empty
+  auto continue_message_sync(const std::string &relay_url,
+    const std::string &subscription_id,
+    const std::vector<std::string> &events) const -> std::optional<std::string>
   {
-    called_methods.push_back("record_messages_synced");
-    messages_synced_at = timestamp;
+    called_methods.push_back("continue_message_sync");
+    fetched_pages.push_back(events.size());
+    if (events.empty()) {
+      synced_relays.push_back(relay_url);
+      return std::nullopt;
+    }
+    return R"(["REQ",")" + subscription_id + R"(",{"kinds":[1059],"#p":["test_pubkey"],"until":1}])";
   }
 
   auto perform_key_maintenance() const -> radix_relay::signal::key_maintenance_result

@@ -19,16 +19,19 @@
 #include <cstdint>
 #include <ctime>
 #include <functional>
+#include <internal_use_only/config.hpp>
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <nostr/events.hpp>
 #include <nostr/message_handler.hpp>
 #include <nostr/protocol.hpp>
+#include <optional>
 #include <set>
 #include <signal_types/signal_types.hpp>
 #include <spdlog/spdlog.h>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -130,6 +133,18 @@ private:
   /// Whether to publish messages again that a relay has not accepted
   enum class resend : std::uint8_t { no, yes };
 
+  enum class announcement_type : std::uint8_t { bundle, withdrawal };
+  enum class announcement_outcome : std::uint8_t { unknown, not_accepted, accepted };
+
+  /// Our newest bundle announcement or withdrawal, as far as it was sent since the start
+  struct sent_announcement
+  {
+    std::string event_id{};
+    announcement_type type{};
+    std::set<std::string> undecided_relays{};///< URLs of the relays that have not answered
+    announcement_outcome outcome{};///< What the user knows
+  };
+
   /// Message that was published without a positive answer so far
   struct published_message
   {
@@ -170,6 +185,8 @@ private:
   std::vector<discovered_bundle> discovered_bundles_;
   std::unordered_map<std::string, published_message> published_messages_;///< By event ID, until a relay accepts them
   std::set<std::string> connected_relays_;///< By URL
+  sent_announcement announcement_;
+  std::unordered_map<std::string, std::vector<std::string>> fetched_events_;///< By ID of the running subscription
 
   /**
    * @brief Emits an event to the transport queue.
@@ -233,6 +250,9 @@ private:
 
     for (auto &[event_id, message] : published_messages_) { report_waiting(message); }
     publish_messages(resend::yes);
+
+    if (not announcement_.undecided_relays.empty()) { report_unaccepted_announcement(); }
+    send_announcements(resend::yes);
   }
 
   /**
@@ -328,63 +348,98 @@ private:
   }
 
   /**
-   * @brief Handles a publish identity command by generating and publishing a bundle.
+   * @brief Handles a publish identity command by announcing a new bundle to every relay.
+   *
+   * Relays that are not connected get it later.
    *
    * @param cmd Publish identity command
    */
-  auto handle(const core::events::publish_identity &cmd) -> void
+  auto handle(const core::events::publish_identity & /*cmd*/) -> void
   {
-    boost::asio::co_spawn(
-      *io_context_,
-      // NOLINTNEXTLINE(cppcoreguidelines-avoid-capturing-lambda-coroutines)
-      [self = this->shared_from_this(), cmd]() -> boost::asio::awaitable<void> {
-        auto result = self->handler_.handle(cmd);
-
-        core::events::transport::send transport_cmd{ .message_id = core::uuid_generator::generate(),
-          .bytes = std::move(result.bytes) };
-        self->emit_transport_event(transport_cmd);
-
-        try {
-          auto ok_response =
-            co_await self->tracker_->template async_track<nostr::protocol::ok>(result.event_id, self->request_timeout_);
-          if (ok_response.accepted) { self->bridge_->record_bundle_accepted(result.event_id); }
-          self->emit_presentation_event(
-            core::events::bundle_published{ .event_id = result.event_id, .accepted = ok_response.accepted });
-        } catch (const std::exception &e) {
-          spdlog::warn("[session_orchestrator] OK timeout for event: {} - {}", result.event_id, e.what());
-          self->emit_presentation_event(core::events::bundle_published{ .event_id = "", .accepted = false });
-        }
-      },
-      core::log_coroutine_error("session_orchestrator"));
+    std::ignore = bridge_->generate_prekey_bundle_announcement(std::string(radix_relay::cmake::project_version));
+    if (connected_relays_.empty()) { report_announcement(announcement_type::bundle, false); }
+    send_announcements(resend::no);
   }
 
   /**
-   * @brief Handles an unpublish identity command by publishing an empty bundle.
+   * @brief Handles an unpublish identity command by withdrawing the bundle from every relay.
+   *
+   * Relays that are not connected get the withdrawal later.
    *
    * @param cmd Unpublish identity command
    */
-  auto handle(const core::events::unpublish_identity &cmd) -> void
+  auto handle(const core::events::unpublish_identity & /*cmd*/) -> void
   {
-    boost::asio::co_spawn(
-      *io_context_,
-      // NOLINTNEXTLINE(cppcoreguidelines-avoid-capturing-lambda-coroutines)
-      [self = this->shared_from_this(), cmd]() -> boost::asio::awaitable<void> {
-        auto [event_id, bytes] = self->handler_.handle(cmd);
+    std::ignore = bridge_->generate_empty_bundle_announcement(std::string(radix_relay::cmake::project_version));
+    if (connected_relays_.empty()) { report_announcement(announcement_type::withdrawal, false); }
+    send_announcements(resend::no);
+  }
 
-        core::events::transport::send transport_cmd{ .message_id = core::uuid_generator::generate(),
-          .bytes = std::move(bytes) };
-        self->emit_transport_event(transport_cmd);
+  /**
+   * @brief Sends our bundle announcement or its withdrawal to every connected relay that has not accepted it.
+   *
+   * @param again Whether to include relays that have not answered yet
+   */
+  auto send_announcements(resend again) -> void
+  {
+    for (const auto &relay_url : connected_relays_) {
+      const auto event_json = bridge_->announcement_for_relay(relay_url);
+      if (not event_json.has_value()) { continue; }
 
-        try {
-          auto ok_response =
-            co_await self->tracker_->template async_track<nostr::protocol::ok>(event_id, self->request_timeout_);
-          self->emit_presentation_event(core::events::bundle_withdrawn{ .accepted = ok_response.accepted });
-        } catch (const std::exception &e) {
-          spdlog::warn("[session_orchestrator] OK timeout for event: {} - {}", event_id, e.what());
-          self->emit_presentation_event(core::events::bundle_withdrawn{ .accepted = false });
-        }
-      },
-      core::log_coroutine_error("session_orchestrator"));
+      const auto event = nlohmann::json::parse(*event_json);
+      const auto event_id = event.at("id").template get<std::string>();
+      if (event_id != announcement_.event_id) {
+        const auto is_withdrawal = event.at("content").template get<std::string>().empty();
+        announcement_ = { .event_id = event_id,
+          .type = is_withdrawal ? announcement_type::withdrawal : announcement_type::bundle };
+      }
+
+      const auto is_new = announcement_.undecided_relays.insert(relay_url).second;
+      if (not is_new and again == resend::no) { continue; }
+      emit_transport_event(core::events::transport::send{ .message_id = core::uuid_generator::generate(),
+        .bytes = nostr::message_handler<Bridge>::to_publish_request(*event_json),
+        .url = relay_url });
+    }
+  }
+
+  /**
+   * @brief Handles a relay's answer to an event that may be our bundle announcement.
+   *
+   * @param answer OK message from the relay
+   * @param relay_url Relay that sent the answer
+   */
+  auto handle_announcement_answer(const nostr::protocol::ok &answer, const std::string &relay_url) -> void
+  {
+    if (answer.event_id != announcement_.event_id) { return; }
+
+    announcement_.undecided_relays.erase(relay_url);
+    if (answer.accepted) {
+      bridge_->record_announcement_accepted(relay_url, answer.event_id);
+      if (std::exchange(announcement_.outcome, announcement_outcome::accepted) != announcement_outcome::accepted) {
+        report_announcement(announcement_.type, true);
+      }
+      return;
+    }
+    spdlog::warn("[session_orchestrator] {} refused our bundle: {}", relay_url, answer.message);
+    if (announcement_.undecided_relays.empty()) { report_unaccepted_announcement(); }
+  }
+
+  /// Tells the user once that no relay has accepted our announcement so far
+  auto report_unaccepted_announcement() -> void
+  {
+    if (announcement_.event_id.empty() or announcement_.outcome != announcement_outcome::unknown) { return; }
+    announcement_.outcome = announcement_outcome::not_accepted;
+    report_announcement(announcement_.type, false);
+  }
+
+  auto report_announcement(announcement_type type, bool accepted) -> void
+  {
+    if (type == announcement_type::withdrawal) {
+      emit_presentation_event(core::events::bundle_withdrawn{ .accepted = accepted });
+    } else {
+      emit_presentation_event(
+        core::events::bundle_published{ .event_id = accepted ? announcement_.event_id : "", .accepted = accepted });
+    }
   }
 
   /**
@@ -546,30 +601,58 @@ private:
   }
 
   /**
-   * @brief Handles a subscribe messages command by subscribing to incoming messages.
+   * @brief Fetches every message that a relay has stored for us, and subscribes to new ones.
    *
-   * @param cmd Subscribe messages command
+   * Relays deliver only the newest events per request, so older ones are requested until nothing new arrives.
+   *
+   * @param relay_url URL of the relay
    */
-  auto handle(const core::events::subscribe_messages & /*cmd*/) -> void { subscribe_to_messages(""); }
+  auto sync_messages(const std::string &relay_url) -> void
+  {
+    boost::asio::co_spawn(
+      *io_context_,
+      // NOLINTNEXTLINE(cppcoreguidelines-avoid-capturing-lambda-coroutines)
+      [self = this->shared_from_this(), relay_url]() -> boost::asio::awaitable<void> {
+        const auto live_subscription_id = core::uuid_generator::generate();
+        auto subscription_id = live_subscription_id;
+        try {
+          std::optional<std::string> request = self->bridge_->start_message_sync(relay_url, subscription_id);
+          while (request.has_value()) {
+            self->fetched_events_[subscription_id] = {};
+            self->send_to_relay(relay_url, *request);
+            co_await self->tracker_->template async_track<nostr::protocol::eose>(
+              subscription_id, self->request_timeout_);
+
+            const auto events = std::move(self->fetched_events_.extract(subscription_id).mapped());
+            if (subscription_id != live_subscription_id) {
+              self->send_to_relay(relay_url, nlohmann::json::array({ "CLOSE", subscription_id }).dump());
+            }
+            subscription_id = core::uuid_generator::generate();
+            request = self->bridge_->continue_message_sync(relay_url, subscription_id, events);
+          }
+          self->emit_presentation_event(core::events::subscription_established{ live_subscription_id });
+        } catch (const std::exception &e) {
+          self->fetched_events_.erase(subscription_id);
+          spdlog::warn("[session_orchestrator] Fetching messages from {} did not finish: {}", relay_url, e.what());
+          self->emit_presentation_event(core::events::subscription_established{ "" });
+        }
+      },
+      core::log_coroutine_error("session_orchestrator"));
+  }
 
   /**
-   * @brief Subscribes to incoming messages, starting with those that arrived since the last subscription.
+   * @brief Sends a Nostr request to one relay.
    *
-   * @param relay_url Relay to subscribe to, or empty for all relays
+   * @param relay_url URL of the relay
+   * @param request_json Complete request
    */
-  auto subscribe_to_messages(const std::string &relay_url) -> void
+  auto send_to_relay(const std::string &relay_url, const std::string &request_json) -> void
   {
-    const auto subscription_id = core::uuid_generator::generate();
-    nostr::protocol::validate_subscription_id(subscription_id);
-
-    auto subscription_json = bridge_->create_subscription_for_self(subscription_id, 0);
-
-    // Stored events arrive in no useful order, so the next subscription may start later only after
-    // the relay has delivered all of them
-    const auto subscribed_at = static_cast<std::uint64_t>(std::time(nullptr));
-    subscribe(core::events::subscribe{ .subscription_json = subscription_json },
-      relay_url,
-      [bridge = bridge_, subscribed_at]() -> void { bridge->record_messages_synced(subscribed_at); });
+    std::vector<std::byte> bytes(request_json.size());
+    std::ranges::transform(
+      request_json, bytes.begin(), [](char character) { return std::bit_cast<std::byte>(character); });
+    emit_transport_event(core::events::transport::send{
+      .message_id = core::uuid_generator::generate(), .bytes = std::move(bytes), .url = relay_url });
   }
 
   /**
@@ -599,6 +682,7 @@ private:
           if (ok_msg) {
             tracker_->resolve(ok_msg->event_id, *ok_msg);
             handle_message_answer(*ok_msg, evt.url);
+            handle_announcement_answer(*ok_msg, evt.url);
             nostr::events::incoming::ok evt_inner{ *ok_msg };
             handler_.handle(evt_inner);
           } else {
@@ -621,11 +705,16 @@ private:
 
           switch (static_cast<nostr::protocol::kind>(kind_value)) {
           case nostr::protocol::kind::gift_wrap: {
+            if (const auto fetched = fetched_events_.find(parsed[1].get<std::string>());
+              fetched != fetched_events_.end()) {
+              fetched->second.push_back(event_data.dump());
+            }
+
             const nostr::events::incoming::gift_wrap evt_inner{ event_data.dump() };
 
             if (auto result = handler_.handle(evt_inner)) {
               emit_presentation_event(*result);
-              if (result->should_republish_bundle) { handle(core::events::publish_identity{}); }
+              publish_new_bundle_if_needed();
             }
             break;
           }
@@ -736,7 +825,7 @@ private:
   }
 
   /**
-   * @brief Rotates old keys, and publishes the bundle again unless a relay has accepted one with the newest keys.
+   * @brief Rotates old keys, and makes sure that every connected relay gets our newest bundle or its withdrawal.
    *
    * Never publishes a bundle for a user who did not ask for it, or who withdrew it. Does nothing while disconnected,
    * because the new bundle could not be published. Connecting runs it again.
@@ -749,10 +838,17 @@ private:
 
     std::ignore = bridge_->perform_key_maintenance();
 
-    if (bridge_->needs_bundle_publication()) {
-      spdlog::info("[session_orchestrator] No relay holds our newest keys, publishing bundle");
-      handle(core::events::publish_identity{});
-    }
+    publish_new_bundle_if_needed();
+    send_announcements(resend::no);
+  }
+
+  /// Replaces our bundle if one of its keys was used or rotated, unless the user has withdrawn it
+  auto publish_new_bundle_if_needed() -> void
+  {
+    if (not bridge_->needs_new_bundle()) { return; }
+
+    spdlog::info("[session_orchestrator] Our bundle does not hold our newest keys, publishing a new one");
+    handle(core::events::publish_identity{});
   }
 
   /**
@@ -770,7 +866,7 @@ private:
 
     spdlog::info("[session_orchestrator] Subscribing to identities and messages");
     subscribe_to_identities(evt.url);
-    subscribe_to_messages(evt.url);
+    sync_messages(evt.url);
     publish_messages(resend::yes, evt.url);
   }
 
@@ -823,6 +919,7 @@ private:
 
     spdlog::info("[session_orchestrator] Disconnected from {}", evt.url);
     connected_relays_.erase(evt.url);
+    announcement_.undecided_relays.erase(evt.url);
     std::ignore = bridge_;
   }
 };

@@ -4,8 +4,6 @@
 #include <bit>
 #include <concepts/signal_bridge.hpp>
 #include <core/events.hpp>
-#include <internal_use_only/config.hpp>
-#include <iterator>
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <nostr/events.hpp>
@@ -18,15 +16,6 @@
 #include <vector>
 
 namespace radix_relay::nostr {
-
-/**
- * @brief Result of publishing a bundle to Nostr.
- */
-struct publish_bundle_result
-{
-  std::string event_id;///< Nostr event ID
-  std::vector<std::byte> bytes;///< Serialized event bytes
-};
 
 /**
  * @brief Handles processing of incoming and outgoing Nostr messages.
@@ -63,8 +52,7 @@ public:
     return core::events::message_received{ .sender_rdx = message->sender_rdx,
       .sender_alias = sender.user_alias,
       .content = std::string(message->plaintext.begin(), message->plaintext.end()),
-      .timestamp = message->timestamp,
-      .should_republish_bundle = message->should_republish_bundle };
+      .timestamp = message->timestamp };
   }
 
   /**
@@ -102,85 +90,6 @@ public:
     std::vector<std::byte> bytes(request.size());
     std::ranges::transform(request, bytes.begin(), [](char character) { return std::bit_cast<std::byte>(character); });
     return bytes;
-  }
-
-  /**
-   * @brief Handles a publish identity command by generating and serializing a bundle.
-   *
-   * @param command Publish identity command
-   * @return Result containing event ID and bytes
-   */
-  [[nodiscard]] auto handle(const core::events::publish_identity & /*command*/) -> publish_bundle_result
-  {
-    const std::string version_str{ radix_relay::cmake::project_version };
-    auto bundle_info = bridge_->generate_prekey_bundle_announcement(version_str);
-    auto event_json = nlohmann::json::parse(bundle_info.announcement_json);
-
-    const std::string event_id = event_json["id"].template get<std::string>();
-
-    nostr::protocol::event_data event_data;
-    event_data.id = event_id;
-    event_data.pubkey = event_json["pubkey"].template get<std::string>();
-    event_data.created_at = event_json["created_at"].template get<std::uint64_t>();
-    event_data.kind = event_json["kind"].template get<nostr::protocol::kind>();
-    event_data.content = event_json["content"].template get<std::string>();
-    event_data.sig = event_json["sig"].template get<std::string>();
-
-    for (const auto &tag : event_json["tags"]) {
-      std::vector<std::string> tag_vec;
-      std::ranges::transform(
-        tag, std::back_inserter(tag_vec), [](const auto &item) { return item.template get<std::string>(); });
-      event_data.tags.push_back(tag_vec);
-    }
-
-    auto protocol_event = nostr::protocol::event::from_event_data(event_data);
-    auto json_str = protocol_event.serialize();
-
-    std::vector<std::byte> bytes;
-    bytes.resize(json_str.size());
-    std::ranges::transform(json_str, bytes.begin(), [](char character) { return std::bit_cast<std::byte>(character); });
-
-    return publish_bundle_result{ .event_id = event_id, .bytes = std::move(bytes) };
-  }
-
-  /**
-   * @brief Handles an unpublish identity command by generating an empty bundle.
-   *
-   * @param command Unpublish identity command
-   * @return Pair of event ID and serialized event bytes
-   */
-  [[nodiscard]] auto handle(const core::events::unpublish_identity & /*command*/)
-    -> std::pair<std::string, std::vector<std::byte>>
-  {
-    const std::string version_str{ radix_relay::cmake::project_version };
-    auto bundle_json = bridge_->generate_empty_bundle_announcement(version_str);
-    auto event_json = nlohmann::json::parse(bundle_json);
-
-    const std::string event_id = event_json["id"].template get<std::string>();
-
-    nostr::protocol::event_data event_data;
-    event_data.id = event_id;
-    event_data.pubkey = event_json["pubkey"].template get<std::string>();
-    event_data.created_at = event_json["created_at"].template get<std::uint64_t>();
-    event_data.kind = event_json["kind"].template get<nostr::protocol::kind>();
-    event_data.content = event_json["content"].template get<std::string>();
-    event_data.sig = event_json["sig"].template get<std::string>();
-
-    for (const auto &tag : event_json["tags"]) {
-      std::vector<std::string> tag_vec;
-      std::ranges::transform(
-        tag, std::back_inserter(tag_vec), [](const auto &item) { return item.template get<std::string>(); });
-      event_data.tags.push_back(tag_vec);
-    }
-
-    auto protocol_event = nostr::protocol::event::from_event_data(event_data);
-    auto json_str = protocol_event.serialize();
-
-    std::vector<std::byte> bytes;
-    bytes.resize(json_str.size());
-    std::ranges::transform(json_str, bytes.begin(), [](char character) { return std::bit_cast<std::byte>(character); });
-
-    return { event_id, bytes };
   }
 
   /**
