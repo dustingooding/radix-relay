@@ -47,6 +47,7 @@ auto main(int argc, char **argv) -> int
   {
     auto bridge = std::make_shared<bridge_t>(args.identity_path);
     auto node_fingerprint = bridge->get_node_fingerprint();
+    const auto saved_relays = bridge->saved_relays();
 
     auto display_filter_queue = std::make_shared<async::async_queue<core::events::display_filter_input_t>>(io_context);
     auto ui_event_queue = std::make_shared<async::async_queue<core::events::ui_event_t>>(io_context);
@@ -147,6 +148,10 @@ auto main(int argc, char **argv) -> int
       io_context->run();
       spdlog::debug("io_context thread stopped");
     });
+
+    for (const auto &relay_url : saved_relays) {
+      transport_queue->push(core::events::transport::connect{ .url = relay_url });
+    }
 
     if (args.ui_mode == "gui") {
       auto window = gui::make_window();

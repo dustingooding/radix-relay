@@ -73,6 +73,7 @@ impl SignalBridge {
 
         legacy_schema::migrate(db_path)?;
         let lotl = Lotl::new(config).await?;
+        create_relay_table(&lotl)?;
 
         let nostr_config = NostrConfig {
             derivation_context: RADIX_NOSTR_DERIVATION_CONTEXT.to_string(),
@@ -466,6 +467,39 @@ impl SignalBridge {
         Ok(self
             .lotl
             .record_nostr_announcement_accepted(relay_url, event_id)?)
+    }
+
+    /// Stores the URL of a relay that the user has added
+    pub fn save_relay(&self, relay_url: &str) -> Result<(), SignalBridgeError> {
+        let conn = self.lotl.connection();
+        let conn = conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO saved_relays (url) VALUES (?1)",
+            [relay_url],
+        )
+        .map_err(|e| SignalBridgeError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Removes the URL of a relay that the user has removed
+    pub fn forget_relay(&self, relay_url: &str) -> Result<(), SignalBridgeError> {
+        let conn = self.lotl.connection();
+        let conn = conn.lock().unwrap();
+        conn.execute("DELETE FROM saved_relays WHERE url = ?1", [relay_url])
+            .map_err(|e| SignalBridgeError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Returns the URLs of the saved relays, in the order in which the user added them
+    pub fn saved_relays(&self) -> Result<Vec<String>, SignalBridgeError> {
+        let conn = self.lotl.connection();
+        let conn = conn.lock().unwrap();
+        let read = || {
+            conn.prepare("SELECT url FROM saved_relays ORDER BY id")?
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<_, _>>()
+        };
+        read().map_err(|e: rusqlite::Error| SignalBridgeError::Storage(e.to_string()))
     }
 
     /// Checks whether the user wants to be found, but our bundle does not hold our newest keys
@@ -1001,6 +1035,12 @@ mod ffi {
 
         fn needs_new_bundle(bridge: &mut SignalBridge) -> Result<bool>;
 
+        fn save_relay(bridge: &mut SignalBridge, relay_url: &str) -> Result<()>;
+
+        fn forget_relay(bridge: &mut SignalBridge, relay_url: &str) -> Result<()>;
+
+        fn saved_relays(bridge: &mut SignalBridge) -> Result<Vec<String>>;
+
         fn perform_key_maintenance(bridge: &mut SignalBridge) -> Result<KeyMaintenanceResult>;
 
         fn get_conversations(
@@ -1277,6 +1317,36 @@ pub fn record_announcement_accepted(
 
 pub fn needs_new_bundle(bridge: &mut SignalBridge) -> Result<bool, Box<dyn std::error::Error>> {
     Ok(bridge.needs_new_bundle()?)
+}
+
+pub fn save_relay(
+    bridge: &mut SignalBridge,
+    relay_url: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    Ok(bridge.save_relay(relay_url)?)
+}
+
+pub fn forget_relay(
+    bridge: &mut SignalBridge,
+    relay_url: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    Ok(bridge.forget_relay(relay_url)?)
+}
+
+pub fn saved_relays(bridge: &mut SignalBridge) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    Ok(bridge.saved_relays()?)
+}
+
+fn create_relay_table(lotl: &Lotl) -> Result<(), SignalBridgeError> {
+    let conn = lotl.connection();
+    let conn = conn.lock().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS saved_relays (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             url TEXT NOT NULL UNIQUE
+         )",
+    )
+    .map_err(|e| SignalBridgeError::Storage(e.to_string()))
 }
 
 fn empty_announcement(status: ffi::BundleStatus) -> ffi::BundleAnnouncement {
@@ -1690,6 +1760,23 @@ mod tests {
             let read = alice.read_bundle_announcement(&announcement).unwrap();
             assert_eq!(read.status, status, "version {version}");
         }
+    }
+
+    #[tokio::test]
+    async fn saved_relays_survive_a_restart() {
+        let db_path = unique_db_path("saved_relays");
+        let bridge = SignalBridge::new(&db_path).await.unwrap();
+        assert!(bridge.saved_relays().unwrap().is_empty());
+        for relay in [RELAY_B, RELAY_A, "wss://c.example", RELAY_B] {
+            bridge.save_relay(relay).unwrap();
+        }
+        bridge.forget_relay(RELAY_A).unwrap();
+        bridge.forget_relay("wss://unknown.example").unwrap();
+        drop(bridge);
+
+        let bridge = SignalBridge::new(&db_path).await.unwrap();
+        assert_eq!(bridge.saved_relays().unwrap(), [RELAY_B, "wss://c.example"]);
+        let _ = std::fs::remove_file(&db_path);
     }
 
     #[tokio::test]

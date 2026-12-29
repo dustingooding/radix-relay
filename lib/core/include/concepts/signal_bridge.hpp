@@ -46,6 +46,11 @@ concept signal_bridge = requires(T bridge,
   { bridge.record_announcement_accepted(relay_url, content) } -> std::same_as<void>;
   { bridge.needs_new_bundle() } -> std::convertible_to<bool>;
 
+  // Relays that the user has added
+  { bridge.save_relay(relay_url) } -> std::same_as<void>;
+  { bridge.forget_relay(relay_url) } -> std::same_as<void>;
+  { bridge.saved_relays() } -> std::convertible_to<std::vector<std::string>>;
+
   // Bundles of others
   {
     bridge.read_bundle_announcement(content)

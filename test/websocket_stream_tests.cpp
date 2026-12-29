@@ -151,7 +151,7 @@ struct connection_fixture
     while (std::chrono::steady_clock::now() < deadline) {
       io_context->run_one_for(poll_interval);
       const auto event = out_queue->try_pop();
-      if (not event.has_value()) { continue; }
+      if (not event.has_value() or std::holds_alternative<core::events::transport::relay_added>(*event)) { continue; }
       if (not std::holds_alternative<Event>(*event)) { return std::nullopt; }
       return std::get<Event>(*event);
     }

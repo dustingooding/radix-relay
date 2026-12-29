@@ -21,6 +21,7 @@ struct test_double_signal_bridge
   mutable std::string announcement_json;///< Our newest bundle announcement or withdrawal
   mutable std::set<std::string> relays_with_announcement;
   mutable bool new_bundle_needed = false;
+  mutable std::vector<std::string> relays;
   mutable std::vector<std::size_t> fetched_pages;///< Number of events in each page
   mutable std::vector<std::string> synced_relays;
   std::string alias_error;///< Makes assign_contact_alias throw unless empty
@@ -101,6 +102,7 @@ struct test_double_signal_bridge
   {
     called_methods.push_back("generate_prekey_bundle_announcement");
     new_bundle_needed = false;
+    relays.clear();
     return { .announcement_json = announce("test_bundle_content"), .signed_pre_key_id = 1, .kyber_pre_key_id = 1 };
   }
 
@@ -140,6 +142,12 @@ struct test_double_signal_bridge
     called_methods.push_back("record_announcement_accepted");
     relays_with_announcement.insert(relay_url);
   }
+
+  auto save_relay(const std::string &relay_url) const -> void { relays.push_back(relay_url); }
+
+  auto forget_relay(const std::string &relay_url) const -> void { std::erase(relays, relay_url); }
+
+  auto saved_relays() const -> std::vector<std::string> { return relays; }
 
   auto needs_new_bundle() const -> bool
   {

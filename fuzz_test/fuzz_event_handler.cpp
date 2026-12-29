@@ -72,6 +72,12 @@ struct noop_bridge
 
   static auto needs_new_bundle() -> bool { return false; }
 
+  static auto save_relay(const std::string & /*relay_url*/) -> void {}
+
+  static auto forget_relay(const std::string & /*relay_url*/) -> void {}
+
+  static auto saved_relays() -> std::vector<std::string> { return {}; }
+
   static auto assign_contact_alias(const std::string & /*rdx*/, const std::string & /*alias*/) -> void {}
 
   static auto sign_nostr_event(const std::string & /*event*/) -> std::string { return "{}"; }

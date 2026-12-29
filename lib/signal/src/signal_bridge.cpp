@@ -108,6 +108,26 @@ auto bridge::record_announcement_accepted(const std::string &relay_url, const st
 
 auto bridge::needs_new_bundle() const -> bool { return radix_relay::needs_new_bundle(*bridge_); }
 
+auto bridge::save_relay(const std::string &relay_url) const -> void
+{
+  radix_relay::save_relay(*bridge_, relay_url.c_str());
+}
+
+auto bridge::forget_relay(const std::string &relay_url) const -> void
+{
+  radix_relay::forget_relay(*bridge_, relay_url.c_str());
+}
+
+auto bridge::saved_relays() const -> std::vector<std::string>
+{
+  const auto relays = radix_relay::saved_relays(*bridge_);
+  std::vector<std::string> urls;
+  urls.reserve(relays.size());
+  std::ranges::transform(
+    relays, std::back_inserter(urls), [](const auto &url) -> std::string { return std::string(url); });
+  return urls;
+}
+
 auto bridge::generate_prekey_bundle_announcement(const std::string &version) const -> bundle_info
 {
   auto bundle_result = radix_relay::generate_prekey_bundle_announcement(*bridge_, version.c_str());

@@ -1389,6 +1389,20 @@ TEST_CASE("session_orchestrator announces the bundle again after a relay was los
   CHECK(fixture.published_announcements() == strings_t{ "wss://a.example announcement-1" });
 }
 
+TEST_CASE("session_orchestrator remembers relays until the user removes them", "[session_orchestrator][relays]")
+{
+  const sending_fixture fixture;
+  fixture.process(events::transport::relay_added{ .url = "wss://a.example" });
+  fixture.process(events::transport::relay_added{ .url = "wss://b.example" });
+  fixture.connect("wss://a.example");
+  fixture.disconnect("wss://a.example");
+  CHECK(fixture.bridge->relays == strings_t{ "wss://a.example", "wss://b.example" });
+
+  fixture.process(events::transport::disconnected{
+    .type = events::transport_type::internet, .url = "wss://a.example", .is_final = true });
+  CHECK(fixture.bridge->relays == strings_t{ "wss://b.example" });
+}
+
 TEST_CASE("session_orchestrator says once that no relay accepted the bundle", "[session_orchestrator][bundle][relays]")
 {
   const auto is_refused = GENERATE(true, false);
